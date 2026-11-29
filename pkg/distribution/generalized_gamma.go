@@ -1,10 +1,11 @@
 package distribution
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
-	"runtime"
+	"slices"
 	"sync"
 
 	"gonum.org/v1/gonum/mathext"
@@ -173,22 +174,9 @@ func (f GeneralizedGammaFitter) Fit(data []float64) (ContinuousDistribution, err
 	// zu lassen: Gamma braucht nur Σx und meanLog (Thom-Approximation), und
 	// solveWeibullShape ist gegen Verschiebungen der logs invariant, sodass die
 	// zentrierten z genügen.
-	var best GeneralizedGamma
-	bestPhi := math.Inf(-1)
-	fitted := false
-	tryStart := func(sign, alpha0, gamma0 float64) {
-		dist, phi, ok := profile.optimize(sign, alpha0, gamma0)
-		if !ok || phi <= bestPhi {
-			return
-		}
-		// Sicherheitscheck: die Likelihood muss an allen Datenpunkten endlich sein,
-		// sonst schlägt EvaluateFit später fehl.
-		for _, x := range cleaned {
-			if !IsFinite(dist.LogPDF(x)) {
-				return
-			}
-		}
-		best, bestPhi, fitted = dist, phi, true
+	var starts []ggStart
+	addStart := func(sign, alpha0, gamma0 float64) {
+		starts = append(starts, ggStart{sign: sign, alpha: alpha0, gamma: gamma0})
 	}
 
 	// Gamma-Start: Thom-Indikator s = ln(mean) − meanLog mit Newton-Verfeinerung,
@@ -206,11 +194,11 @@ func (f GeneralizedGammaFitter) Fit(data []float64) (ContinuousDistribution, err
 		if alpha > 0 && IsFinite(alpha) && beta > 0 && IsFinite(beta) {
 			alpha0Gamma = math.Log(alpha)
 			haveAlpha0 = true
-			tryStart(1, alpha0Gamma, 0)
+			addStart(1, alpha0Gamma, 0)
 		}
 	}
 	if shape, ok := solveWeibullShape(profile.z); ok && shape > 0 && IsFinite(shape) {
-		tryStart(1, 0, math.Log(shape))
+		addStart(1, 0, math.Log(shape))
 	}
 	// Für d < 0 ist die profillierte Likelihood multimodal: ein einzelner
 	// Start (z. B. der Gamma-Start mit großem α) kann in ein lokales
@@ -222,15 +210,15 @@ func (f GeneralizedGammaFitter) Fit(data []float64) (ContinuousDistribution, err
 		alphaStarts = append([]float64{alpha0Gamma}, alphaStarts...)
 	}
 	for _, a0 := range alphaStarts {
-		for _, g0 := range []float64{0, math.Log(5), math.Log(30)} {
-			tryStart(-1, a0, g0)
+		for _, g0 := range []float64{0, math.Log(30)} {
+			addStart(-1, a0, g0)
 		}
 	}
-	if !fitted {
-		tryStart(1, 0, 0)
-		tryStart(-1, 0, 0)
+	best, ok := selectGGFit(runGGStarts(&profile, starts), cleaned)
+	if !ok {
+		best, ok = selectGGFit(runGGStarts(&profile, []ggStart{{sign: 1}, {sign: -1}}), cleaned)
 	}
-	if !fitted {
+	if !ok {
 		return nil, fmt.Errorf("GeneralizedGamma-MLE-Optimierung fehlgeschlagen: %w", ErrFitFailed)
 	}
 	return best, nil
@@ -299,58 +287,77 @@ func (p *ggProfile) eval(sign, alpha, gamma float64) (phi, dAlpha, dGamma, L flo
 	return phi, dAlpha, dGamma, L, true
 }
 
-// ggParallelMin ist die Mindestgröße von z, ab der sums die Exponentialsumme
-// auf mehrere Goroutinen verteilt. Darunter überwiegt der Synchronisations-
-// overhead den Gewinn.
-const ggParallelMin = 1 << 13
-
-// ggMaxWorkers begrenzt die Parallelität innerhalb eines eval-Aufrufs.
-const ggMaxWorkers = 8
-
 // sums berechnet S₀ = Σ e^(d·z_i − maxDz) und S₁ = Σ z_i·e^(d·z_i − maxDz).
-// Die Aufteilung in zusammenhängende Blöcke ist deterministisch; die
-// Summationsreihenfolge weicht daher leicht von der sequenziellen Variante ab.
+// Die Summation ist sequenziell; die Parallelität liegt auf Ebene der Startpunkte
+// (runGGStarts), damit pro Auswertung keine Goroutinen entstehen.
 func (p *ggProfile) sums(d, maxDz float64) (sw, sz float64) {
-	z := p.z
-	n := len(z)
-	if n < ggParallelMin {
-		for _, zi := range z {
-			e := math.Exp(d*zi - maxDz)
-			sw += e
-			sz += zi * e
-		}
-		return sw, sz
-	}
-
-	workers := runtime.GOMAXPROCS(0)
-	if workers > ggMaxWorkers {
-		workers = ggMaxWorkers
-	}
-	chunk := (n + workers - 1) / workers
-	nw := (n + chunk - 1) / chunk
-
-	var parts [ggMaxWorkers]struct{ sw, sz float64 }
-	var wg sync.WaitGroup
-	for w := 0; w < nw; w++ {
-		lo, hi := w*chunk, min((w+1)*chunk, n)
-		wg.Add(1)
-		go func(w, lo, hi int) {
-			defer wg.Done()
-			var sww, szz float64
-			for _, zi := range z[lo:hi] {
-				e := math.Exp(d*zi - maxDz)
-				sww += e
-				szz += zi * e
-			}
-			parts[w].sw, parts[w].sz = sww, szz
-		}(w, lo, hi)
-	}
-	wg.Wait()
-	for i := 0; i < nw; i++ {
-		sw += parts[i].sw
-		sz += parts[i].sz
+	for _, zi := range p.z {
+		e := math.Exp(d*zi - maxDz)
+		sw += e
+		sz += zi * e
 	}
 	return sw, sz
+}
+
+// ggStart ist ein Startpunkt (Vorzeichen von d, α, γ) für einen L-BFGS-Lauf.
+type ggStart struct {
+	sign, alpha, gamma float64
+}
+
+// ggCandidate ist das Ergebnis eines L-BFGS-Laufs; ok ist false, wenn der Lauf scheiterte.
+type ggCandidate struct {
+	dist GeneralizedGamma
+	phi  float64
+	ok   bool
+}
+
+// runGGStarts führt die Läufe nebenläufig aus. Jeder Lauf erhält eine eigene Kopie
+// des Profils, weil der Auswertungscache nicht synchronisiert ist. Die Ergebnisse
+// stehen in Startreihenfolge, damit die Auswahl deterministisch bleibt.
+func runGGStarts(profile *ggProfile, starts []ggStart) []ggCandidate {
+	out := make([]ggCandidate, len(starts))
+	var wg sync.WaitGroup
+	for i, s := range starts {
+		wg.Add(1)
+		go func(i int, s ggStart) {
+			defer wg.Done()
+			local := *profile
+			dist, phi, ok := local.optimize(s.sign, s.alpha, s.gamma)
+			out[i] = ggCandidate{dist: dist, phi: phi, ok: ok}
+		}(i, s)
+	}
+	wg.Wait()
+	return out
+}
+
+// selectGGFit wählt den Kandidaten mit dem größten φ. Bei Gleichstand gewinnt der
+// früher gestartete. Der Sicherheitscheck verlangt eine endliche Likelihood an allen
+// Datenpunkten, da EvaluateFit sonst fehlschlägt; er wird nur bis zum ersten
+// bestandenen Kandidaten ausgeführt.
+func selectGGFit(cands []ggCandidate, data []float64) (GeneralizedGamma, bool) {
+	order := make([]int, 0, len(cands))
+	for i, c := range cands {
+		if c.ok && !math.IsNaN(c.phi) {
+			order = append(order, i)
+		}
+	}
+	slices.SortStableFunc(order, func(i, j int) int {
+		return cmp.Compare(cands[j].phi, cands[i].phi)
+	})
+	for _, i := range order {
+		dist := cands[i].dist
+		finite := true
+		for _, x := range data {
+			if !IsFinite(dist.LogPDF(x)) {
+				finite = false
+				break
+			}
+		}
+		if finite {
+			return dist, true
+		}
+	}
+	return GeneralizedGamma{}, false
 }
 
 // optimize führt einen L-BFGS-Lauf für das vorgegebene Vorzeichen von d aus

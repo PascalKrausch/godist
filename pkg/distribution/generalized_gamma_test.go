@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"os"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -77,6 +80,41 @@ func TestGeneralizedGammaFitRecoversParameters(t *testing.T) {
 		if relErr(got.Shape, truth.Shape) > tol || relErr(got.Scale, truth.Scale) > tol || relErr(got.Power, truth.Power) > tol {
 			t.Errorf("Fit() = %+v, want close to %+v", got, truth)
 		}
+	}
+}
+
+// Regressionstest für den multimodalen d<0-Fall: ein einzelner Start am
+// Gamma-Näherwert (d = -1) landet auf diesem Datensatz in einem lokalen
+// Optimum mit Shape ~ 3.5e5 und Power ~ -1 (LL ~ 496.70). Der Multi-Start
+// findet den globalen Modus mit stark negativem Power (LL ~ 497.20).
+func TestGeneralizedGammaFitFindsGlobalModeForNegativePower(t *testing.T) {
+	raw, err := os.ReadFile("testdata/generalized_gamma_multistart.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(raw))
+	data := make([]float64, 0, len(fields))
+	for _, f := range fields {
+		x, err := strconv.ParseFloat(f, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, x)
+	}
+	if len(data) != 100 {
+		t.Fatalf("testdata lieferte %d Werte, want 100", len(data))
+	}
+
+	dist, err := (GeneralizedGammaFitter{}).Fit(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics, err := EvaluateFit(dist, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metrics.LogLikelihood <= 497.0 {
+		t.Errorf("LogLikelihood = %.10g, want > 497.0 (globaler Modus, nicht lokales Optimum)", metrics.LogLikelihood)
 	}
 }
 

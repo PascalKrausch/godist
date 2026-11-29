@@ -66,11 +66,20 @@ func (f GumbelFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		return nil, errors.New("zu wenige gültige Datenpunkte für Gumbel-Verteilung")
 	}
 
-	// 1. Startwerte via Momentenmethode generieren (für schnelle/sichere Konvergenz)
+	// 1. Startwerte via Momentenmethode
 	mean := stat.Mean(cleaned, nil)
 	variance := stat.Variance(cleaned, nil)
 	stdDev := math.Sqrt(variance)
+	if stdDev == 0 || !IsFinite(stdDev) {
+		return nil, ErrFitFailed
+	}
 
+	xmin := cleaned[0]
+	for _, x := range cleaned {
+		if x < xmin {
+			xmin = x
+		}
+	}
 	// Momentenschätzer als Initial Guess
 	initBeta := (stdDev * math.Sqrt(6)) / math.Pi
 
@@ -81,28 +90,37 @@ func (f GumbelFitter) Fit(data []float64) (ContinuousDistribution, error) {
 
 	converged := false
 	for i := 0; i < maxIterations; i++ {
-		var sumExp, sumXExp, sumXXExp float64
+		if beta <= 0 || !IsFinite(beta) {
+			break
+		}
 		invBeta := 1.0 / beta
 
+		// Gewichte w_i = exp(-(x_i - xmin)/beta) liegen in (0, 1]
+		var sumW, sumDW float64
 		for _, x := range cleaned {
-			e := math.Exp(-x * invBeta)
-			sumExp += e
-			sumXExp += x * e
-			sumXXExp += x * x * e
+			w := math.Exp(-(x - xmin) * invBeta)
+			sumW += w
+			sumDW += (x - xmin) * w
 		}
-
-		if sumExp == 0 {
+		if sumW == 0 {
 			break
 		}
 
-		// Erster Ableitungsterm der Log-Likelihood nach Beta gleich Null gesetzt:
-		// f(beta) = beta - mean + (sum(x * exp(-x/beta)) / sum(exp(-x/beta)))
-		xBarGumbel := sumXExp / sumExp
-		f := beta - mean + xBarGumbel
+		// Gewichteter Mittelwert (relativ zu xmin) und zweipassige Varianz
+		dBar := sumDW / sumW
+		var varW float64
+		for _, x := range cleaned {
+			w := math.Exp(-(x - xmin) * invBeta)
+			diff := (x - xmin) - dBar
+			varW += w * diff * diff
+		}
+		varW /= sumW
 
-		// Zweite Ableitung für die Newton-Schrittweite (f'(beta)):
-		// Ableitung des Quotienten sumXExp / sumExp nach beta
-		fPrime := 1.0 + invBeta*invBeta*((sumXXExp/sumExp)-(xBarGumbel*xBarGumbel))
+		// Newton-Raphson Update: f(beta) = beta - (mean - xmin) + dBar = 0
+		f := beta - (mean - xmin) + dBar
+
+		// Ableitung f'(beta) = 1 + varW / beta^2
+		fPrime := 1.0 + varW*invBeta*invBeta
 
 		delta := f / fPrime
 		beta -= delta
@@ -118,14 +136,13 @@ func (f GumbelFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		return nil, ErrFitFailed
 	}
 
-	// 3. Nachdem Beta bestimmt ist, lässt sich Mu direkt analytisch berechnen:
-	// mu = -beta * ln( (1/n) * sum(exp(-x/beta)) )
-	var sumExpFinal float64
+	// mu = xmin - beta * log(sum(w)/n)
+	var sumWFinal float64
 	for _, x := range cleaned {
-		sumExpFinal += math.Exp(-x / beta)
+		sumWFinal += math.Exp(-(x - xmin) / beta)
 	}
 
-	mu := -beta * math.Log(sumExpFinal/float64(n))
+	mu := xmin - beta*math.Log(sumWFinal/float64(n))
 
 	if !IsFinite(mu) {
 		return nil, errors.New("MLE-Optimierung für Gumbel-Verteilung fehlgeschlagen")
