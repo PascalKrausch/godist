@@ -1,12 +1,8 @@
 package distribution
 
 import (
-	"cmp"
-	"errors"
 	"fmt"
 	"math"
-	"slices"
-	"sync"
 
 	"gonum.org/v1/gonum/mathext"
 	"gonum.org/v1/gonum/optimize"
@@ -214,7 +210,40 @@ func (f GeneralizedGammaFitter) Fit(data []float64) (ContinuousDistribution, err
 			addStart(-1, a0, g0)
 		}
 	}
-	best, ok := selectGGFit(runGGStarts(&profile, starts), cleaned)
+	var best GeneralizedGamma
+	var ok bool
+	if len(cleaned) > subsampleThreshold {
+		subZ := subsampleDeterministic(profile.z, subsampleThreshold)
+		subZMin, subZMax := subZ[0], subZ[0]
+		for _, z := range subZ {
+			if z < subZMin {
+				subZMin = z
+			}
+			if z > subZMax {
+				subZMax = z
+			}
+		}
+		subProf := ggProfile{z: subZ, n: float64(len(subZ)), meanLog: meanLog, zMin: subZMin, zMax: subZMax}
+		subCands := runGGStarts(&subProf, starts)
+		order := rankIndices(subCands,
+			func(c ggCandidate) bool { return c.ok && !math.IsNaN(c.phi) },
+			func(c ggCandidate) float64 { return c.phi })
+		var topStarts []ggStart
+		for i := 0; i < len(order) && len(topStarts) < 2; i++ {
+			d := subCands[order[i]].dist
+			topStarts = append(topStarts, ggStart{
+				sign:  math.Copysign(1, d.Power),
+				alpha: math.Log(d.Shape),
+				gamma: math.Log(math.Abs(d.Power)),
+			})
+		}
+		if len(topStarts) > 0 {
+			best, ok = selectGGFit(runGGStarts(&profile, topStarts), cleaned)
+		}
+	}
+	if !ok {
+		best, ok = selectGGFit(runGGStarts(&profile, starts), cleaned)
+	}
 	if !ok {
 		best, ok = selectGGFit(runGGStarts(&profile, []ggStart{{sign: 1}, {sign: -1}}), cleaned)
 	}
@@ -228,6 +257,12 @@ func (f GeneralizedGammaFitter) Fit(data []float64) (ContinuousDistribution, err
 // die GG der Lognormalverteilung an; der Grenzfall wird wie bei BurrXII nicht als
 // eigenes Maximum akzeptiert, aber Parametersätze an der Grenze bleiben gültig.
 const ggMaxParam = 1e6
+
+// ggScoreTol ist die Toleranz für den mittleren Score am Optimum.
+const (
+	ggScoreTol   = 1e-5
+	ggRunawayLog = 9.0 // |ln p| bzw. |ln |d|| darüber gilt als Lauf zur Grenzform
+)
 
 // ggProfile hält die logarithmierten, zentrierten Daten z_i = ln x_i − mean(ln x).
 // Die profillierte Log-Likelihood wird über (α, γ) = (ln p, ln|d|) optimiert;
@@ -288,15 +323,25 @@ func (p *ggProfile) eval(sign, alpha, gamma float64) (phi, dAlpha, dGamma, L flo
 }
 
 // sums berechnet S₀ = Σ e^(d·z_i − maxDz) und S₁ = Σ z_i·e^(d·z_i − maxDz).
-// Die Summation ist sequenziell; die Parallelität liegt auf Ebene der Startpunkte
-// (runGGStarts), damit pro Auswertung keine Goroutinen entstehen.
 func (p *ggProfile) sums(d, maxDz float64) (sw, sz float64) {
-	for _, zi := range p.z {
-		e := math.Exp(d*zi - maxDz)
-		sw += e
-		sz += zi * e
-	}
-	return sw, sz
+	type pair struct{ sw, sz float64 }
+	res := parallelReduce(len(p.z), func(start, end int) pair {
+		var acc pair
+		for _, zi := range p.z[start:end] {
+			e := math.Exp(d*zi - maxDz)
+			acc.sw += e
+			acc.sz += zi * e
+		}
+		return acc
+	}, func(parts []pair) pair {
+		var tot pair
+		for _, part := range parts {
+			tot.sw += part.sw
+			tot.sz += part.sz
+		}
+		return tot
+	})
+	return res.sw, res.sz
 }
 
 // ggStart ist ein Startpunkt (Vorzeichen von d, α, γ) für einen L-BFGS-Lauf.
@@ -315,19 +360,11 @@ type ggCandidate struct {
 // des Profils, weil der Auswertungscache nicht synchronisiert ist. Die Ergebnisse
 // stehen in Startreihenfolge, damit die Auswahl deterministisch bleibt.
 func runGGStarts(profile *ggProfile, starts []ggStart) []ggCandidate {
-	out := make([]ggCandidate, len(starts))
-	var wg sync.WaitGroup
-	for i, s := range starts {
-		wg.Add(1)
-		go func(i int, s ggStart) {
-			defer wg.Done()
-			local := *profile
-			dist, phi, ok := local.optimize(s.sign, s.alpha, s.gamma)
-			out[i] = ggCandidate{dist: dist, phi: phi, ok: ok}
-		}(i, s)
-	}
-	wg.Wait()
-	return out
+	return runParallel(starts, func(_ int, s ggStart) ggCandidate {
+		local := *profile
+		dist, phi, ok := local.optimize(s.sign, s.alpha, s.gamma)
+		return ggCandidate{dist: dist, phi: phi, ok: ok}
+	})
 }
 
 // selectGGFit wählt den Kandidaten mit dem größten φ. Bei Gleichstand gewinnt der
@@ -335,15 +372,9 @@ func runGGStarts(profile *ggProfile, starts []ggStart) []ggCandidate {
 // Datenpunkten, da EvaluateFit sonst fehlschlägt; er wird nur bis zum ersten
 // bestandenen Kandidaten ausgeführt.
 func selectGGFit(cands []ggCandidate, data []float64) (GeneralizedGamma, bool) {
-	order := make([]int, 0, len(cands))
-	for i, c := range cands {
-		if c.ok && !math.IsNaN(c.phi) {
-			order = append(order, i)
-		}
-	}
-	slices.SortStableFunc(order, func(i, j int) int {
-		return cmp.Compare(cands[j].phi, cands[i].phi)
-	})
+	order := rankIndices(cands,
+		func(c ggCandidate) bool { return c.ok && !math.IsNaN(c.phi) },
+		func(c ggCandidate) float64 { return c.phi })
 	for _, i := range order {
 		dist := cands[i].dist
 		finite := true
@@ -393,7 +424,7 @@ func (p *ggProfile) optimize(sign, alpha0, gamma0 float64) (GeneralizedGamma, fl
 		GradEvaluations:   10000,
 	}
 	result, err := optimize.Minimize(problem, []float64{alpha0, gamma0}, settings, &optimize.LBFGS{})
-	if err != nil && !errors.Is(err, optimize.ErrNoProgress) && !errors.Is(err, optimize.ErrLinesearcherFailure) {
+	if err != nil && !isBenignOptimizeErr(err) {
 		return GeneralizedGamma{}, 0, false
 	}
 
@@ -401,8 +432,17 @@ func (p *ggProfile) optimize(sign, alpha0, gamma0 float64) (GeneralizedGamma, fl
 	if math.Abs(alpha) > math.Log(ggMaxParam) || math.Abs(gamma) > math.Log(ggMaxParam) {
 		return GeneralizedGamma{}, 0, false
 	}
-	phi, _, _, L, ok := p.eval(sign, alpha, gamma)
+	phi, dA, dG, L, ok := p.eval(sign, alpha, gamma)
 	if !ok {
+		return GeneralizedGamma{}, 0, false
+	}
+	// ErrNoProgress/ErrLinesearcherFailure und das Iterationslimit sind keine
+	// Konvergenz: im Inneren muss der Score (pro Beobachtung) verschwinden.
+	// Läufe, die auf einer Grat Richtung Grenzform (Lognormal-, Gamma-,
+	// Weibull-Limes) weglaufen, haben dort keinen verschwindenden Score und
+	// bleiben als Grenzfall-Kandidaten erlaubt.
+	runaway := math.Abs(alpha) > ggRunawayLog || math.Abs(gamma) > ggRunawayLog
+	if !runaway && math.Max(math.Abs(dA), math.Abs(dG)) > ggScoreTol {
 		return GeneralizedGamma{}, 0, false
 	}
 

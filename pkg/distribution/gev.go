@@ -1,7 +1,6 @@
 package distribution
 
 import (
-	"errors"
 	"fmt"
 	"math"
 
@@ -154,6 +153,8 @@ const (
 	// numerisch instabil (hebbares 0/0-Verhalten bei ξ → 0).
 	gevXiGradV = 0.05
 	gevMaxIter = 500
+	// gevScoreTol ist die Toleranz für den mittleren Score (pro Beobachtung) am Optimum.
+	gevScoreTol = 1e-5
 )
 
 // gevLogLik berechnet die Log-Likelihood eines GEV-Modells. ok ist false, wenn
@@ -223,37 +224,65 @@ func gevLogLikGrad(data []float64, mu, sigma, xi float64) (ll, gMu, gTheta, gXi 
 	if !(sigma > 0) || !IsFinite(mu) || !IsFinite(sigma) || !IsFinite(xi) {
 		return 0, 0, 0, 0, false
 	}
-	for _, x := range data {
-		z := (x - mu) / sigma
-		if xi == 0 {
-			t := math.Exp(-z)
-			if math.IsInf(t, 1) || math.IsNaN(t) {
-				return 0, 0, 0, 0, false
-			}
-			ll += -math.Log(sigma) - z - t
-			gMu += (1 - t) / sigma
-			gTheta += -1 + z*(1-t)
-			// ξ → 0: s → z und ds/dξ → −z²/2 (Reihe bei v = 0).
-			gXi += -z - (t-1)*0.5*z*z
-			continue
-		}
-		v := xi * z
-		if v <= -1 || math.IsNaN(v) {
-			return 0, 0, 0, 0, false
-		}
-		s := math.Log1p(v) / xi
-		t := math.Exp(-s)
-		if math.IsNaN(t) || math.IsInf(t, 1) {
-			return 0, 0, 0, 0, false
-		}
-		ll += -math.Log(sigma) - (xi+1)*s - t
-		u := 1 + v
-		gMu += (xi + 1 - t) / (sigma * u)
-		gTheta += -1 + z*(xi+1-t)/u
-		gXi += -s + (t-xi-1)*gevDsDxi(z, v, s, xi, u)
+	logSigma := math.Log(sigma)
+	invSigma := 1 / sigma
+
+	type chunk struct {
+		ll, gMu, gTheta, gXi float64
+		ok                   bool
 	}
-	ok = IsFinite(ll) && IsFinite(gMu) && IsFinite(gTheta) && IsFinite(gXi)
-	return ll, gMu, gTheta, gXi, ok
+	res := parallelReduce(len(data), func(start, end int) chunk {
+		var c chunk
+		for _, x := range data[start:end] {
+			z := (x - mu) * invSigma
+			if xi == 0 {
+				t := math.Exp(-z)
+				if math.IsInf(t, 1) || math.IsNaN(t) {
+					return chunk{}
+				}
+				c.ll += -logSigma - z - t
+				c.gMu += (1 - t) * invSigma
+				c.gTheta += -1 + z*(1-t)
+				// ξ → 0: s → z und ds/dξ → −z²/2 (Reihe bei v = 0).
+				c.gXi += -z - (t-1)*0.5*z*z
+				continue
+			}
+			v := xi * z
+			if v <= -1 || math.IsNaN(v) {
+				return chunk{}
+			}
+			s := math.Log1p(v) / xi
+			t := math.Exp(-s)
+			if math.IsNaN(t) || math.IsInf(t, 1) {
+				return chunk{}
+			}
+			c.ll += -logSigma - (xi+1)*s - t
+			u := 1 + v
+			c.gMu += (xi + 1 - t) * invSigma / u
+			c.gTheta += -1 + z*(xi+1-t)/u
+			c.gXi += -s + (t-xi-1)*gevDsDxi(z, v, s, xi, u)
+		}
+		c.ok = true
+		return c
+	}, func(parts []chunk) chunk {
+		var tot chunk
+		for _, p := range parts {
+			if !p.ok {
+				return chunk{}
+			}
+			tot.ll += p.ll
+			tot.gMu += p.gMu
+			tot.gTheta += p.gTheta
+			tot.gXi += p.gXi
+		}
+		tot.ok = true
+		return tot
+	})
+	if !res.ok {
+		return 0, 0, 0, 0, false
+	}
+	ok = IsFinite(res.ll) && IsFinite(res.gMu) && IsFinite(res.gTheta) && IsFinite(res.gXi)
+	return res.ll, res.gMu, res.gTheta, res.gXi, ok
 }
 
 // gevProfile cached das letzte Ergebnis von gevLogLikGrad: Func und Grad fragen im
@@ -311,35 +340,6 @@ func (f GEVFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		return nil, fmt.Errorf("GEV-Startwerte ungültig: %w", ErrFitFailed)
 	}
 
-	norm := 1 / float64(len(cleaned))
-	profile := &gevProfile{data: cleaned}
-	problem := optimize.Problem{
-		Func: func(v []float64) float64 {
-			if v[2] < gevXiMin || v[2] > gevXiMax {
-				return math.Inf(1)
-			}
-			ll, _, _, _, ok := profile.eval(v[0], math.Exp(v[1]), v[2])
-			if !ok {
-				return math.Inf(1)
-			}
-			return -ll * norm
-		},
-		Grad: func(grad, v []float64) {
-			if v[2] < gevXiMin || v[2] > gevXiMax {
-				grad[0], grad[1], grad[2] = math.Inf(1), math.Inf(1), math.Inf(1)
-				return
-			}
-			_, gMu, gTheta, gXi, ok := profile.eval(v[0], math.Exp(v[1]), v[2])
-			if !ok {
-				grad[0], grad[1], grad[2] = math.Inf(1), math.Inf(1), math.Inf(1)
-				return
-			}
-			grad[0] = -gMu * norm
-			grad[1] = -gTheta * norm
-			grad[2] = -gXi * norm
-		},
-	}
-
 	settings := &optimize.Settings{
 		GradientThreshold: 1e-9,
 		MajorIterations:   gevMaxIter,
@@ -347,27 +347,163 @@ func (f GEVFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		GradEvaluations:   5000,
 	}
 
+	type gevStart struct {
+		mu, sigma, xi float64
+		pinned        bool
+	}
+	type gevCandidate struct {
+		dist GEV
+		ll   float64
+		ok   bool
+	}
+
+	ensureSupport := func(mu, sigma, xi, dataLo, dataHi float64) float64 {
+		if xi < 0 {
+			sigma = math.Max(sigma, 1.1*(dataHi-mu)*-xi)
+		} else if xi > 0 {
+			sigma = math.Max(sigma, 1.1*(mu-dataLo)*xi)
+		}
+		return sigma
+	}
+
+	runStarts := func(target []float64, starts []gevStart) []gevCandidate {
+		tNorm := 1 / float64(len(target))
+		return runParallel(starts, func(_ int, s gevStart) gevCandidate {
+			prof := &gevProfile{data: target}
+			var res *optimize.Result
+			var err error
+			if s.pinned {
+				pinnedProb := optimize.Problem{
+					Func: func(v []float64) float64 {
+						ll, _, _, _, ok := prof.eval(v[0], math.Exp(v[1]), s.xi)
+						if !ok {
+							return math.Inf(1)
+						}
+						return -ll * tNorm
+					},
+					Grad: func(grad, v []float64) {
+						_, gMu, gTheta, _, ok := prof.eval(v[0], math.Exp(v[1]), s.xi)
+						if !ok {
+							grad[0], grad[1] = math.Inf(1), math.Inf(1)
+							return
+						}
+						grad[0], grad[1] = -gMu*tNorm, -gTheta*tNorm
+					},
+				}
+				res, err = optimize.Minimize(pinnedProb, []float64{s.mu, math.Log(s.sigma)}, settings, &optimize.LBFGS{})
+			} else {
+				prob := optimize.Problem{
+					Func: func(v []float64) float64 {
+						if v[2] < gevXiMin || v[2] > gevXiMax {
+							return math.Inf(1)
+						}
+						ll, _, _, _, ok := prof.eval(v[0], math.Exp(v[1]), v[2])
+						if !ok {
+							return math.Inf(1)
+						}
+						return -ll * tNorm
+					},
+					Grad: func(grad, v []float64) {
+						if v[2] < gevXiMin || v[2] > gevXiMax {
+							grad[0], grad[1], grad[2] = math.Inf(1), math.Inf(1), math.Inf(1)
+							return
+						}
+						_, gMu, gTheta, gXi, ok := prof.eval(v[0], math.Exp(v[1]), v[2])
+						if !ok {
+							grad[0], grad[1], grad[2] = math.Inf(1), math.Inf(1), math.Inf(1)
+							return
+						}
+						grad[0] = -gMu * tNorm
+						grad[1] = -gTheta * tNorm
+						grad[2] = -gXi * tNorm
+					},
+				}
+				res, err = optimize.Minimize(prob, []float64{s.mu, math.Log(s.sigma), s.xi}, settings, &optimize.LBFGS{})
+			}
+			if err != nil && !isBenignOptimizeErr(err) {
+				return gevCandidate{}
+			}
+			v := res.Location.X
+			xi := s.xi
+			if !s.pinned {
+				xi = v[2]
+			}
+			dist := GEV{Mu: v[0], Sigma: math.Exp(v[1]), Xi: xi}
+			if !dist.valid() || dist.Xi < gevXiMin || dist.Xi > gevXiMax {
+				return gevCandidate{}
+			}
+			ll, gMu, gTheta, gXi, ok := prof.eval(dist.Mu, dist.Sigma, dist.Xi)
+			if !ok {
+				return gevCandidate{}
+			}
+			score := math.Max(math.Abs(gMu), math.Abs(gTheta))
+			if !s.pinned {
+				score = math.Max(score, math.Abs(gXi))
+			}
+			if score*tNorm > gevScoreTol {
+				return gevCandidate{}
+			}
+			return gevCandidate{dist: dist, ll: ll, ok: true}
+		})
+	}
+
+	buildAllStarts := func(dataLo, dataHi float64) []gevStart {
+		var all []gevStart
+		for _, xi0 := range []float64{0, 0.2, -0.2, -0.6, -0.9, 0.6} {
+			all = append(all, gevStart{mu: mu0, sigma: ensureSupport(mu0, sigma0, xi0, dataLo, dataHi), xi: xi0})
+		}
+		for _, xi := range []float64{gevXiMin, gevXiMax} {
+			all = append(all, gevStart{mu: mu0, sigma: ensureSupport(mu0, sigma0, xi, dataLo, dataHi), xi: xi, pinned: true})
+		}
+		return all
+	}
+
+	var cands []gevCandidate
+	if len(cleaned) > subsampleThreshold {
+		sub := subsampleDeterministic(cleaned, subsampleThreshold)
+		subLo, subHi := sub[0], sub[0]
+		for _, x := range sub {
+			subLo = math.Min(subLo, x)
+			subHi = math.Max(subHi, x)
+		}
+		subCands := runStarts(sub, buildAllStarts(subLo, subHi))
+
+		order := rankIndices(subCands,
+			func(c gevCandidate) bool { return c.ok },
+			func(c gevCandidate) float64 { return c.ll })
+
+		var fullStarts []gevStart
+		for i := 0; i < len(order) && len(fullStarts) < 2; i++ {
+			c := subCands[order[i]]
+			pinned := c.dist.Xi == gevXiMin || c.dist.Xi == gevXiMax
+			sig := ensureSupport(c.dist.Mu, c.dist.Sigma, c.dist.Xi, lo, hi)
+			fullStarts = append(fullStarts, gevStart{mu: c.dist.Mu, sigma: sig, xi: c.dist.Xi, pinned: pinned})
+		}
+		if len(fullStarts) > 0 {
+			cands = runStarts(cleaned, fullStarts)
+		}
+	}
+
+	hasValid := false
+	for _, c := range cands {
+		if c.ok {
+			hasValid = true
+			break
+		}
+	}
+	if !hasValid {
+		// Bei <= subsampleThreshold oder falls das Subsample keinen Treffer fand,
+		// alle Startpunkte parallel auf den vollen Daten ausführen.
+		cands = runStarts(cleaned, buildAllStarts(lo, hi))
+	}
+
 	var best GEV
 	bestLL := math.Inf(-1)
 	fitted := false
-	for _, xi0 := range []float64{0, 0.2, -0.2} {
-		initial := []float64{mu0, math.Log(sigma0), xi0}
-		result, err := optimize.Minimize(problem, initial, settings, &optimize.LBFGS{})
-		if err != nil && !errors.Is(err, optimize.ErrNoProgress) && !errors.Is(err, optimize.ErrLinesearcherFailure) {
-			continue
+	for _, c := range cands {
+		if c.ok && c.ll > bestLL {
+			best, bestLL, fitted = c.dist, c.ll, true
 		}
-		v := result.Location.X
-		dist := GEV{Mu: v[0], Sigma: math.Exp(v[1]), Xi: v[2]}
-		if !dist.valid() || dist.Xi < gevXiMin || dist.Xi > gevXiMax {
-			continue
-		}
-		// Sicherheitscheck: die Likelihood muss an allen Datenpunkten endlich sein,
-		// sonst schlägt EvaluateFit später fehl.
-		ll, ok := gevLogLik(cleaned, dist.Mu, dist.Sigma, dist.Xi)
-		if !ok || ll <= bestLL {
-			continue
-		}
-		best, bestLL, fitted = dist, ll, true
 	}
 	if !fitted {
 		return nil, fmt.Errorf("GEV-MLE-Optimierung fehlgeschlagen: %w", ErrFitFailed)

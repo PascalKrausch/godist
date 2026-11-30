@@ -1,7 +1,6 @@
 package distribution
 
 import (
-	"errors"
 	"fmt"
 	"math"
 
@@ -107,59 +106,68 @@ func millsRatio(t float64) float64 {
 //
 //	T(h, a) = 1/(2π) ∫₀^a exp(−h²(1+x²)/2) / (1+x²) dx.
 //
-// Der Integrand stirbt für x >~ 12/|h|; darüber ist der Rest kleiner als e^−72 und wird
-// vernachlässigt. Für sehr großes a wird T(h, ∞) = ¼·erfc(|h|/√2) verwendet.
+// Für a > 1 nutzt die Implementierung Owens Symmetrie-Identität auf (a·h, 1/a), sodass
+// das Integral stets auf [0, min(a, 12/|h|)] mit a ≤ 1 per 20-Punkt-Gauss-Legendre-Quadratur
+// ausgewertet wird.
 func owenT(h, a float64) float64 {
-	if a == 0 || math.IsNaN(a) {
+	if a == 0 || math.IsNaN(a) || math.IsNaN(h) {
 		return 0
 	}
 	if a < 0 {
 		return -owenT(h, -a)
 	}
+	h = math.Abs(h)
 	if math.IsInf(a, 1) || a > 1e15 {
-		return 0.25 * math.Erfc(math.Abs(h)/math.Sqrt2)
+		return 0.25 * math.Erfc(h/math.Sqrt2)
 	}
+	if h == 0 {
+		return math.Atan(a) / (2 * math.Pi)
+	}
+	if a > 1 {
+		ah := a * h
+		phiH := 0.5 * math.Erfc(-h/math.Sqrt2)
+		phiNegH := 0.5 * math.Erfc(h/math.Sqrt2)
+		phiAH := 0.5 * math.Erfc(-ah/math.Sqrt2)
+		phiNegAH := 0.5 * math.Erfc(ah/math.Sqrt2)
+		return 0.5*(phiH*phiNegAH+phiAH*phiNegH) - owenTSmallA(ah, 1.0/a)
+	}
+	return owenTSmallA(h, a)
+}
+
+// gl20NodesWeights enthält die positiven Knoten x_i > 0 und Gewichte w_i der
+// symmetrischen 20-Punkt-Gauss-Legendre-Quadratur auf [-1, 1].
+var gl20NodesWeights = [10][2]float64{
+	{0.076526521133497338, 0.15275338713072581},
+	{0.22778585114164507, 0.14917298647260369},
+	{0.37370608871541955, 0.14209610931838187},
+	{0.51086700195082713, 0.13168863844917655},
+	{0.63605368072651502, 0.11819453196151831},
+	{0.7463319064601508, 0.1019301198172403},
+	{0.83911697182221878, 0.083276741576704935},
+	{0.91223442825132595, 0.062672048334109234},
+	{0.96397192727791381, 0.040601429800386092},
+	{0.99312859918509488, 0.017614007139153266},
+}
+
+// owenTSmallA berechnet T(h, a) für h > 0 und 0 < a <= 1.
+func owenTSmallA(h, a float64) float64 {
 	upper := a
-	if ah := math.Abs(h); ah > 0 {
-		if lim := 12 / ah; lim < upper {
-			upper = lim
-		}
+	if lim := 12 / h; lim < upper {
+		upper = lim
 	}
-	return simpsonAdaptive(owenTIntegrand(h), 0, upper) / (2 * math.Pi)
-}
-
-func owenTIntegrand(h float64) func(float64) float64 {
-	h2 := h * h
-	return func(x float64) float64 {
-		return math.Exp(-0.5*h2*(1+x*x)) / (1 + x*x)
+	half := 0.5 * upper
+	halfH2 := 0.5 * h * h
+	sum := 0.0
+	for _, nw := range gl20NodesWeights {
+		x1 := half * (1 + nw[0])
+		x2 := half * (1 - nw[0])
+		x1sq := 1 + x1*x1
+		x2sq := 1 + x2*x2
+		f1 := math.Exp(-halfH2*x1sq) / x1sq
+		f2 := math.Exp(-halfH2*x2sq) / x2sq
+		sum += nw[1] * (f1 + f2)
 	}
-}
-
-// simpsonAdaptive ist eine adaptive Simpson-Quadratur mit absoluter Toleranz
-// auf dem Integralwert; maxDepth begrenzt die Rekursion für sehr große Intervalle.
-// tol = 1e-12 reicht für die CDF-Genauigkeit (KS/RMSE); 1e-13 verdoppelte
-// praktisch die Funktionsauswertungen pro T(h, a).
-func simpsonAdaptive(f func(float64) float64, a, b float64) float64 {
-	const tol = 1e-12
-	const maxDepth = 200
-	m := 0.5 * (a + b)
-	fa, fm, fb := f(a), f(m), f(b)
-	whole := (b - a) / 6 * (fa + 4*fm + fb)
-
-	var rec func(a, b, fa, fm, fb, s float64, depth int) float64
-	rec = func(a, b, fa, fm, fb, s float64, depth int) float64 {
-		m := 0.5 * (a + b)
-		lm := 0.5 * (a + m)
-		rm := 0.5 * (m + b)
-		flm, frm := f(lm), f(rm)
-		sl := (m - a) / 6 * (fa + 4*flm + fm)
-		sr := (b - m) / 6 * (fm + 4*frm + fb)
-		if depth <= 0 || math.Abs(sl+sr-s) <= 15*tol {
-			return sl + sr + (sl+sr-s)/15
-		}
-		return rec(a, m, fa, flm, fm, sl, depth-1) + rec(m, b, fm, frm, fb, sr, depth-1)
-	}
-	return rec(a, b, fa, fm, fb, whole, maxDepth)
+	return (half * sum) / (2 * math.Pi)
 }
 
 // SkewNormalFitter schätzt Xi, Omega und Alpha per Maximum-Likelihood. Die Startwerte
@@ -185,23 +193,50 @@ func skewNormalLogLikGrad(data []float64, xi, omega, alpha float64) (ll, gXi, gT
 	if !(omega > 0) || !IsFinite(xi) || !IsFinite(omega) || !IsFinite(alpha) {
 		return 0, 0, 0, 0, false
 	}
-	constPerObs := math.Log(2) - math.Log(omega) - 0.5*math.Log(2*math.Pi)
-	for _, x := range data {
-		z := (x - xi) / omega
-		t := alpha * z
-		// logΦ(t) wird einmal gebraucht: für den ll-Term und für die Mills-Ratio
-		// λ(t) = φ(t)/Φ(t) = exp(−t²/2 − ½ln(2π) − logΦ(t)).
-		logPhiT := logPhi(t)
-		lam := math.Exp(-0.5*t*t - 0.5*math.Log(2*math.Pi) - logPhiT)
-		if math.IsNaN(lam) || math.IsInf(lam, 0) {
-			return 0, 0, 0, 0, false
-		}
-		ll += constPerObs - 0.5*z*z + logPhiT
-		gXi += (z - alpha*lam) / omega
-		gTheta += z*z - z*alpha*lam - 1
-		gAlpha += z * lam
+	halfLog2Pi := 0.5 * math.Log(2*math.Pi)
+	constPerObs := math.Log(2) - math.Log(omega) - halfLog2Pi
+
+	type chunk struct {
+		ll, gXi, gTheta, gAlpha float64
+		ok                      bool
 	}
-	return ll, gXi, gTheta, gAlpha, IsFinite(ll) && IsFinite(gXi) && IsFinite(gTheta) && IsFinite(gAlpha)
+	res := parallelReduce(len(data), func(start, end int) chunk {
+		var c chunk
+		for _, x := range data[start:end] {
+			z := (x - xi) / omega
+			t := alpha * z
+			// logΦ(t) wird einmal gebraucht: für den ll-Term und für die Mills-Ratio
+			// λ(t) = φ(t)/Φ(t) = exp(−t²/2 − ½ln(2π) − logΦ(t)).
+			logPhiT := logPhi(t)
+			lam := math.Exp(-0.5*t*t - halfLog2Pi - logPhiT)
+			if math.IsNaN(lam) || math.IsInf(lam, 0) {
+				return chunk{}
+			}
+			c.ll += constPerObs - 0.5*z*z + logPhiT
+			c.gXi += (z - alpha*lam) / omega
+			c.gTheta += z*z - z*alpha*lam - 1
+			c.gAlpha += z * lam
+		}
+		c.ok = true
+		return c
+	}, func(parts []chunk) chunk {
+		var tot chunk
+		for _, p := range parts {
+			if !p.ok {
+				return chunk{}
+			}
+			tot.ll += p.ll
+			tot.gXi += p.gXi
+			tot.gTheta += p.gTheta
+			tot.gAlpha += p.gAlpha
+		}
+		tot.ok = true
+		return tot
+	})
+	if !res.ok {
+		return 0, 0, 0, 0, false
+	}
+	return res.ll, res.gXi, res.gTheta, res.gAlpha, IsFinite(res.ll) && IsFinite(res.gXi) && IsFinite(res.gTheta) && IsFinite(res.gAlpha)
 }
 
 // skewNormalProfile cached das letzte Ergebnis von skewNormalLogLikGrad: Func und
@@ -260,7 +295,18 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 	m2 /= n
 	m3 /= n
 	sd := math.Sqrt(m2)
+	if !(sd > 0) || !IsFinite(sd) {
+		return nil, fmt.Errorf("SkewNormal-Startwerte ungültig: %w", ErrFitFailed)
+	}
 	g1 := m3 / (m2 * sd)
+
+	// Daten für die Optimierung standardisieren (Mittelwert 0, Standardabweichung 1),
+	// damit L-BFGS unabhängig von Lage und Skala der Rohdaten gut konditioniert bleibt.
+	invSD := 1.0 / sd
+	zData := make([]float64, len(cleaned))
+	for i, x := range cleaned {
+		zData[i] = (x - mean) * invSD
+	}
 
 	b := math.Sqrt(2 / math.Pi)
 	q := math.Pow(math.Abs(g1)*2/(4-math.Pi), 2.0/3.0)
@@ -271,35 +317,10 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 	deltaB := math.Copysign(math.Sqrt(u), g1) // = δ·√(2/π)
 	delta2 := u / (b * b)
 	alpha0 := math.Copysign(math.Sqrt(delta2/(1-delta2)), g1)
-	omega0 := sd / math.Sqrt(1-u)
-	xi0 := mean - omega0*deltaB
+	omega0 := 1.0 / math.Sqrt(1-u)
+	xi0 := -omega0 * deltaB
 	if !IsFinite(xi0) || !IsFinite(omega0) || !IsFinite(alpha0) || omega0 <= 0 {
 		return nil, fmt.Errorf("SkewNormal-Startwerte ungültig: %w", ErrFitFailed)
-	}
-
-	norm := 1 / n
-	profile := &skewNormalProfile{data: cleaned}
-	problem := optimize.Problem{
-		Func: func(v []float64) float64 {
-			if math.Abs(v[2]) > skewNormalAlphaBound {
-				return math.Inf(1)
-			}
-			ll, _, _, _, ok := profile.eval(v[0], v[1], v[2])
-			if !ok {
-				return math.Inf(1)
-			}
-			return -ll * norm
-		},
-		Grad: func(grad, v []float64) {
-			_, gXi, gTheta, gAlpha, ok := profile.eval(v[0], v[1], v[2])
-			if !ok {
-				grad[0], grad[1], grad[2] = math.Inf(1), math.Inf(1), math.Inf(1)
-				return
-			}
-			grad[0] = -gXi * norm
-			grad[1] = -gTheta * norm
-			grad[2] = -gAlpha * norm
-		},
 	}
 
 	settings := &optimize.Settings{
@@ -308,24 +329,171 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		FuncEvaluations:   20000,
 		GradEvaluations:   20000,
 	}
-	initial := []float64{xi0, math.Log(omega0), alpha0}
+	// Die Likelihood hat neben dem globalen Maximum stationäre Punkte (u. a. nahe
+	// α = 0, wo der Score für die Momentenstartwerte verschwinden kann); ein
+	// einzelner Lauf kann dort konvergieren. Deshalb mehrere Startwerte in α,
+	// ausgewählt wird das größte φ unter den Läufen mit verschwindendem Score.
+	startFor := func(alpha float64) []float64 {
+		delta := alpha / math.Sqrt(1+alpha*alpha)
+		om := 1.0 / math.Sqrt(1-2*delta*delta/math.Pi)
+		return []float64{-om * delta * b, math.Log(om), alpha}
+	}
+	starts := [][]float64{{xi0, math.Log(omega0), alpha0}, startFor(-3), startFor(3), startFor(-0.7), startFor(0.7)}
 
-	result, err := optimize.Minimize(problem, initial, settings, &optimize.LBFGS{})
-	if err != nil && !errors.Is(err, optimize.ErrNoProgress) && !errors.Is(err, optimize.ErrLinesearcherFailure) {
-		return nil, fmt.Errorf("SkewNormal-MLE-Optimierung fehlgeschlagen: %w: %v", ErrFitFailed, err)
+	type snCandidate struct {
+		dist SkewNormal
+		vec  []float64
+		ll   float64
+		err  error
 	}
 
-	v := result.Location.X
-	dist := SkewNormal{Xi: v[0], Omega: math.Exp(v[1]), Alpha: v[2]}
-	if !dist.Valid() || math.Abs(dist.Alpha) > skewNormalAlphaBound {
+	runStarts := func(target []float64, startPoints [][]float64) []snCandidate {
+		tNorm := 1 / float64(len(target))
+		return runParallel(startPoints, func(_ int, initial []float64) snCandidate {
+			prof := &skewNormalProfile{data: target}
+			prob := optimize.Problem{
+				Func: func(v []float64) float64 {
+					if math.Abs(v[2]) > skewNormalAlphaBound {
+						return math.Inf(1)
+					}
+					ll, _, _, _, ok := prof.eval(v[0], v[1], v[2])
+					if !ok {
+						return math.Inf(1)
+					}
+					return -ll * tNorm
+				},
+				Grad: func(grad, v []float64) {
+					_, gXi, gTheta, gAlpha, ok := prof.eval(v[0], v[1], v[2])
+					if !ok {
+						grad[0], grad[1], grad[2] = math.Inf(1), math.Inf(1), math.Inf(1)
+						return
+					}
+					grad[0] = -gXi * tNorm
+					grad[1] = -gTheta * tNorm
+					grad[2] = -gAlpha * tNorm
+				},
+			}
+			minimize := func(init []float64) ([]float64, error) {
+				result, err := optimize.Minimize(prob, init, settings, &optimize.LBFGS{})
+				if err != nil && !isBenignOptimizeErr(err) {
+					return nil, fmt.Errorf("SkewNormal-MLE-Optimierung fehlgeschlagen: %w: %v", ErrFitFailed, err)
+				}
+				return result.Location.X, nil
+			}
+			escape := func(v []float64) ([]float64, bool) {
+				base, _, _, _, ok := prof.eval(v[0], v[1], v[2])
+				if !ok {
+					return nil, false
+				}
+				var bestV []float64
+				bestLL := base + 1e-9*(1+math.Abs(base))
+				for _, a := range []float64{v[2] - 0.5 - 0.3*math.Abs(v[2]), v[2] + 0.5 + 0.3*math.Abs(v[2])} {
+					if math.Abs(a) > skewNormalAlphaBound {
+						continue
+					}
+					pinned := optimize.Problem{
+						Func: func(w []float64) float64 {
+							ll, _, _, _, ok := prof.eval(w[0], w[1], a)
+							if !ok {
+								return math.Inf(1)
+							}
+							return -ll * tNorm
+						},
+						Grad: func(grad, w []float64) {
+							_, gXi, gTheta, _, ok := prof.eval(w[0], w[1], a)
+							if !ok {
+								grad[0], grad[1] = math.Inf(1), math.Inf(1)
+								return
+							}
+							grad[0], grad[1] = -gXi*tNorm, -gTheta*tNorm
+						},
+					}
+					res, err := optimize.Minimize(pinned, []float64{v[0], v[1]}, settings, &optimize.LBFGS{})
+					if err != nil && !isBenignOptimizeErr(err) {
+						continue
+					}
+					if ll, _, _, _, ok := prof.eval(res.Location.X[0], res.Location.X[1], a); ok && ll > bestLL {
+						bestLL, bestV = ll, []float64{res.Location.X[0], res.Location.X[1], a}
+					}
+				}
+				return bestV, bestV != nil
+			}
+
+			v, err := minimize(initial)
+			for round := 0; err == nil && round < 3; round++ {
+				next, improved := escape(v)
+				if !improved {
+					break
+				}
+				v, err = minimize(next)
+			}
+			if err != nil {
+				return snCandidate{err: err}
+			}
+			dist := SkewNormal{Xi: v[0], Omega: math.Exp(v[1]), Alpha: v[2]}
+			if !dist.Valid() || math.Abs(dist.Alpha) > skewNormalAlphaBound {
+				return snCandidate{err: fmt.Errorf("SkewNormal-Schätzung ungültig: %w", ErrFitFailed)}
+			}
+			ll, gXi, gTheta, gAlpha, ok := prof.eval(v[0], v[1], v[2])
+			if !ok || math.Max(math.Abs(gXi), math.Max(math.Abs(gTheta), math.Abs(gAlpha)))*tNorm > 1e-4 {
+				return snCandidate{err: fmt.Errorf("SkewNormal-MLE nicht konvergiert: %w", ErrFitFailed)}
+			}
+			if _, escapes := escape(v); escapes {
+				return snCandidate{err: fmt.Errorf("SkewNormal-MLE nur stationärer Punkt, kein Maximum: %w", ErrFitFailed)}
+			}
+			return snCandidate{dist: dist, vec: v, ll: ll}
+		})
+	}
+
+	var cands []snCandidate
+	if len(zData) > subsampleThreshold {
+		sub := subsampleDeterministic(zData, subsampleThreshold)
+		subCands := runStarts(sub, starts)
+		order := rankIndices(subCands,
+			func(c snCandidate) bool { return c.err == nil },
+			func(c snCandidate) float64 { return c.ll })
+		var fullStarts [][]float64
+		for i := 0; i < len(order) && len(fullStarts) < 2; i++ {
+			fullStarts = append(fullStarts, subCands[order[i]].vec)
+		}
+		if len(fullStarts) > 0 {
+			cands = runStarts(zData, fullStarts)
+		}
+	}
+
+	hasValid := false
+	for _, c := range cands {
+		if c.err == nil {
+			hasValid = true
+			break
+		}
+	}
+	if !hasValid {
+		cands = runStarts(zData, starts)
+	}
+
+	var best SkewNormal
+	bestLL := math.Inf(-1)
+	var lastErr error
+	for _, c := range cands {
+		if c.err != nil {
+			lastErr = c.err
+			continue
+		}
+		if math.IsInf(bestLL, -1) || c.ll > bestLL+1e-12*(1+math.Abs(bestLL)) {
+			best, bestLL = c.dist, c.ll
+		}
+	}
+	if math.IsInf(bestLL, -1) {
+		return nil, lastErr
+	}
+	res := SkewNormal{
+		Xi:    mean + sd*best.Xi,
+		Omega: sd * best.Omega,
+		Alpha: best.Alpha,
+	}
+	if !res.Valid() {
 		return nil, fmt.Errorf("SkewNormal-Schätzung ungültig: %w", ErrFitFailed)
 	}
-
-	// Score-Prüfung: am Maximum müssen die mittleren Score-Komponenten klein sein.
-	_, gXi, gTheta, gAlpha, ok := skewNormalLogLikGrad(cleaned, dist.Xi, dist.Omega, dist.Alpha)
-	if !ok || math.Max(math.Abs(gXi), math.Max(math.Abs(gTheta), math.Abs(gAlpha)))/n > 1e-4 {
-		return nil, fmt.Errorf("SkewNormal-MLE nicht konvergiert: %w", ErrFitFailed)
-	}
-
-	return dist, nil
+	return res, nil
 }

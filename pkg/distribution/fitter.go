@@ -7,6 +7,12 @@ import (
 	"time"
 )
 
+// leftCDFer ist eine optionale Schnittstelle für Verteilungen mit Sprungstellen in der CDF
+// (z. B. ZeroInflated), bei denen F(x-) != F(x) gelten kann.
+type leftCDFer interface {
+	cdfLeft(x float64) float64
+}
+
 // EvaluateFit berechnet alle Gütemetriken für eine beliebige ContinuousDistribution.
 func EvaluateFit(dist ContinuousDistribution, data []float64) (FitMetrics, error) {
 	cleaned := CleanDataWithZero(data)
@@ -15,73 +21,113 @@ func EvaluateFit(dist ContinuousDistribution, data []float64) (FitMetrics, error
 		return FitMetrics{Converged: false}, ErrEmptyData
 	}
 
-	k := float64(freeParamCount(dist))
-	nFloat := float64(n)
-
 	// Sortierte Kopie für empirische CDF (KS-Test / RMSE) erstellen
 	sortedData := SortedCopy(cleaned)
+	return evaluateFitSorted(dist, sortedData, len(data)-n)
+}
 
-	// 1. Log-Likelihood berechnen
-	ll := 0.0
-	for _, x := range sortedData {
-		logPdf := dist.LogPDF(x)
-		if !IsFinite(logPdf) {
-			// Außerhalb des Trägers (-Inf), singuläre Dichte (+Inf) oder numerischer Fehler (NaN)
-			return FitMetrics{LogLikelihood: math.Inf(-1), Converged: false}, ErrFitFailed
-		}
-		ll += logPdf
+func evaluateFitSorted(dist ContinuousDistribution, sortedData []float64, discarded int) (FitMetrics, error) {
+	n := len(sortedData)
+	if n == 0 {
+		return FitMetrics{Converged: false}, ErrEmptyData
 	}
 
-	// 2. Informationskriterien berechnen (AIC & BIC)
-	aic := 2.0*k - 2.0*ll
-	bic := k*math.Log(nFloat) - 2.0*ll
+	k := float64(freeParamCount(dist))
+	nFloat := float64(n)
+	leftCDF, hasJumps := dist.(leftCDFer)
 
-	// 3. KS-Statistik (D) & RMSE berechnen
-	ksStat := 0.0
-	sumSquaredErrors := 0.0
-
-	for i := 0; i < n; {
-		// Gruppen gleicher Werte (Ties) zusammenfassen: die ECDF springt von i/n auf j/n.
-		j := i + 1
-		for j < n && sortedData[j] == sortedData[i] {
-			j++
-		}
-		x := sortedData[i]
-		ecdfLeft := float64(i) / nFloat
-		ecdfRight := float64(j) / nFloat
-
-		// Maximum Distance für Kolmogorov-Smirnov Test: nur passende Seiten paaren.
-		// Bei Sprüngen der Modell-CDF (Punktmasse bei 0 in ZeroInflated) ist F(x-) != F(x),
-		// daher wird der linksseitige Grenzwert über den nächsten darstellbaren Wert < x gebildet.
-		modelLeft := dist.CDF(math.Nextafter(x, math.Inf(-1)))
-		modelRight := dist.CDF(x)
-
-		if d := math.Abs(modelLeft - ecdfLeft); d > ksStat {
-			ksStat = d
-		}
-		if d := math.Abs(modelRight - ecdfRight); d > ksStat {
-			ksStat = d
-		}
-
-		// RMSE-Berechnung gegen die kontinuierliche Plotting-Position (Hazens Formel: (i - 0.5) / N)
-		// Dies ist symmetrischer und robuster als der reine obere Sprungpunkt
-		for k := i; k < j; k++ {
-			ecdfMid := (float64(k) + 0.5) / nFloat
-			err := modelRight - ecdfMid
-			sumSquaredErrors += err * err
-		}
-		i = j
+	type evalChunk struct {
+		ll     float64
+		ks     float64
+		sse    float64
+		failed bool
 	}
 
-	rmse := math.Sqrt(sumSquaredErrors / nFloat)
+	res := parallelReduce(n, func(start, end int) evalChunk {
+		// Tie-Grenzen einhalten, damit jede Gruppe gleicher Werte vollständig in einem Chunk liegt.
+		if start > 0 {
+			for start < n && sortedData[start] == sortedData[start-1] {
+				start++
+			}
+		}
+		if end < n {
+			for end < n && sortedData[end] == sortedData[end-1] {
+				end++
+			}
+		}
+
+		var c evalChunk
+		for i := start; i < end; {
+			j := i + 1
+			for j < end && sortedData[j] == sortedData[i] {
+				j++
+			}
+			x := sortedData[i]
+			logPdf := dist.LogPDF(x)
+			if !IsFinite(logPdf) {
+				// Außerhalb des Trägers (-Inf), singuläre Dichte (+Inf) oder numerischer Fehler (NaN)
+				c.failed = true
+				return c
+			}
+			c.ll += logPdf * float64(j-i)
+
+			ecdfLeft := float64(i) / nFloat
+			ecdfRight := float64(j) / nFloat
+
+			modelRight := dist.CDF(x)
+			modelLeft := modelRight
+			if hasJumps {
+				modelLeft = leftCDF.cdfLeft(x)
+			}
+
+			if d := math.Abs(modelLeft - ecdfLeft); d > c.ks {
+				c.ks = d
+			}
+			if d := math.Abs(modelRight - ecdfRight); d > c.ks {
+				c.ks = d
+			}
+
+			// RMSE-Berechnung gegen die kontinuierliche Plotting-Position (Hazens Formel: (i - 0.5) / N)
+			for idx := i; idx < j; idx++ {
+				ecdfMid := (float64(idx) + 0.5) / nFloat
+				err := modelRight - ecdfMid
+				c.sse += err * err
+			}
+			i = j
+		}
+		return c
+	}, func(chunks []evalChunk) evalChunk {
+		var total evalChunk
+		for _, c := range chunks {
+			if c.failed {
+				total.failed = true
+				return total
+			}
+			total.ll += c.ll
+			if c.ks > total.ks {
+				total.ks = c.ks
+			}
+			total.sse += c.sse
+		}
+		return total
+	})
+
+	if res.failed {
+		return FitMetrics{LogLikelihood: math.Inf(-1), Converged: false}, ErrFitFailed
+	}
+
+	// Informationskriterien berechnen (AIC & BIC)
+	aic := 2.0*k - 2.0*res.ll
+	bic := k*math.Log(nFloat) - 2.0*res.ll
+	rmse := math.Sqrt(res.sse / nFloat)
 
 	return FitMetrics{
 		SampleSize:    n,
-		Discarded:     len(data) - n,
-		LogLikelihood: ll,
+		Discarded:     discarded,
+		LogLikelihood: res.ll,
 		AIC:           aic,
 		BIC:           bic,
-		KSStatistic:   ksStat,
+		KSStatistic:   res.ks,
 		RMSE:          rmse,
 		Converged:     true,
 	}, nil
@@ -167,6 +213,10 @@ func SelectAllModelsWithPolicy(data []float64, policy ZeroPolicy) ([]FitResult, 
 
 // SelectAllModelsFromFitters fittet alle gegebenen Fitter parallel und trennt Ergebnisse von Fehlschlägen.
 func SelectAllModelsFromFitters(data []float64, fitters []Fitter) ([]FitResult, []FitFailure, error) {
+	cleaned := CleanDataWithZero(data)
+	sortedData := SortedCopy(cleaned)
+	discarded := len(data) - len(cleaned)
+
 	// Jede Verteilung läuft in einer eigenen Goroutine; Slots pro Index halten die Reihenfolge von fitters bei.
 	outcomes := make([]fitOutcome, len(fitters))
 	var wg sync.WaitGroup
@@ -174,7 +224,7 @@ func SelectAllModelsFromFitters(data []float64, fitters []Fitter) ([]FitResult, 
 		wg.Add(1)
 		go func(i int, fitter Fitter) {
 			defer wg.Done()
-			outcomes[i] = fitOne(fitter, data)
+			outcomes[i] = fitOneSorted(fitter, data, sortedData, discarded)
 		}(i, fitter)
 	}
 	wg.Wait()
@@ -200,13 +250,18 @@ type fitOutcome struct {
 
 // fitOne fittet eine Verteilung und bewertet sie mit EvaluateFit.
 func fitOne(fitter Fitter, data []float64) fitOutcome {
+	cleaned := CleanDataWithZero(data)
+	return fitOneSorted(fitter, data, SortedCopy(cleaned), len(data)-len(cleaned))
+}
+
+func fitOneSorted(fitter Fitter, data, sortedData []float64, discarded int) fitOutcome {
 	start := time.Now()
 	dist, err := fitter.Fit(data)
 	if err != nil {
 		return fitOutcome{failure: &FitFailure{Name: fitter.Name(), Error: err.Error()}}
 	}
 
-	metrics, err := EvaluateFit(dist, data)
+	metrics, err := evaluateFitSorted(dist, sortedData, discarded)
 	if err != nil {
 		return fitOutcome{failure: &FitFailure{Name: fitter.Name(), Error: err.Error()}}
 	}

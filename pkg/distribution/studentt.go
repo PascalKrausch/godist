@@ -124,11 +124,22 @@ func studentTLogLik(data []float64, s StudentT) float64 {
 	lgNum, _ := math.Lgamma((s.Nu + 1) / 2)
 	lgDen, _ := math.Lgamma(s.Nu / 2)
 	c := lgNum - lgDen - 0.5*math.Log(s.Nu*math.Pi) - math.Log(s.Scale)
-	sum := 0.0
-	for _, x := range data {
-		z := (x - s.Mu) / s.Scale
-		sum += math.Log1p(z * z / s.Nu)
-	}
+	invScale := 1 / s.Scale
+	invNu := 1 / s.Nu
+	sum := parallelReduce(len(data), func(start, end int) float64 {
+		var acc float64
+		for _, x := range data[start:end] {
+			z := (x - s.Mu) * invScale
+			acc += math.Log1p(z * z * invNu)
+		}
+		return acc
+	}, func(parts []float64) float64 {
+		var tot float64
+		for _, p := range parts {
+			tot += p
+		}
+		return tot
+	})
 	return float64(len(data))*c - (s.Nu+1)/2*sum
 }
 
@@ -150,49 +161,59 @@ func (f StudentTFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		return nil, ErrFitFailed
 	}
 
-	// Jeder Aufruf startet EM beim Ergebnis des zuletzt erfolgreichen Aufrufs (Warm Start).
-	warmMu, warmS := mu0, s0
-	profile := func(logNu float64) (StudentT, float64, bool) {
-		dist, ok := studentTEM(cleaned, warmMu, warmS, math.Exp(logNu))
-		if !ok {
-			return StudentT{}, math.Inf(-1), false
-		}
-		warmMu, warmS = dist.Mu, dist.Scale
-		return dist, studentTLogLik(cleaned, dist), true
-	}
-
-	// Golden-Section-Suche auf log(ν) zur Maximierung des Profil-Log-Likelihoods.
 	const phi = 0.6180339887498949
-	a, b := math.Log(studentTNuMin), math.Log(studentTNuMax)
-	c := b - phi*(b-a)
-	d := a + phi*(b-a)
-	_, fc, okC := profile(c)
-	_, fd, okD := profile(d)
-	if !okC {
-		fc = math.Inf(-1)
-	}
-	if !okD {
-		fd = math.Inf(-1)
-	}
-	for i := 0; i < 100 && b-a > studentTNuTol; i++ {
-		if fc > fd {
-			b, d, fd = d, c, fc
-			c = b - phi*(b-a)
-			_, fc, okC = profile(c)
-			if !okC {
-				fc = math.Inf(-1)
+	golden := func(target []float64, a, b, stopWidth, emTol float64, warmMu, warmS float64) (float64, float64, float64, float64) {
+		profile := func(logNu float64) (StudentT, float64, bool) {
+			dist, ok := studentTEM(target, warmMu, warmS, math.Exp(logNu), emTol)
+			if !ok {
+				return StudentT{}, math.Inf(-1), false
 			}
-		} else {
-			a, c, fc = c, d, fd
-			d = a + phi*(b-a)
-			_, fd, okD = profile(d)
-			if !okD {
-				fd = math.Inf(-1)
+			warmMu, warmS = dist.Mu, dist.Scale
+			return dist, studentTLogLik(target, dist), true
+		}
+		c := b - phi*(b-a)
+		d := a + phi*(b-a)
+		_, fc, okC := profile(c)
+		if !okC {
+			fc = math.Inf(-1)
+		}
+		_, fd, okD := profile(d)
+		if !okD {
+			fd = math.Inf(-1)
+		}
+		for i := 0; i < 100 && b-a > stopWidth; i++ {
+			if fc > fd {
+				b, d, fd = d, c, fc
+				c = b - phi*(b-a)
+				_, fc, okC = profile(c)
+				if !okC {
+					fc = math.Inf(-1)
+				}
+			} else {
+				a, c, fc = c, d, fd
+				d = a + phi*(b-a)
+				_, fd, okD = profile(d)
+				if !okD {
+					fd = math.Inf(-1)
+				}
 			}
 		}
+		return a, b, warmMu, warmS
 	}
 
-	dist, _, ok := profile(0.5 * (a + b))
+	a, b := math.Log(studentTNuMin), math.Log(studentTNuMax)
+	warmMu, warmS := mu0, s0
+	if len(cleaned) > subsampleThreshold {
+		sub := subsampleDeterministic(cleaned, subsampleThreshold)
+		sa, sb, wMu, wS := golden(sub, a, b, 0.5, 1e-5, warmMu, warmS)
+		warmMu, warmS = wMu, wS
+		// Klammer leicht erweitern, damit das wahre Optimum der Gesamtdaten sicher enthalten bleibt.
+		a = math.Max(math.Log(studentTNuMin), sa-0.25)
+		b = math.Min(math.Log(studentTNuMax), sb+0.25)
+	}
+	a, b, warmMu, warmS = golden(cleaned, a, b, studentTNuTol, 1e-5, warmMu, warmS)
+
+	dist, ok := studentTEM(cleaned, warmMu, warmS, math.Exp(0.5*(a+b)), studentTEMTol)
 	if !ok {
 		return nil, ErrFitFailed
 	}
@@ -201,38 +222,48 @@ func (f StudentTFitter) Fit(data []float64) (ContinuousDistribution, error) {
 
 // studentTEM liefert Mu und Scale für festes ν per EM. Die Gewichte sind
 // w_i = (ν+1)/(ν + d_i²/s²) mit d_i = x_i − μ; μ ist das gewichtete Mittel, s² das gewichtete Mittel
-// der quadrierten Abweichungen.
-func studentTEM(data []float64, mu, s, nu float64) (StudentT, bool) {
+// der quadrierten Abweichungen. Über ∑ w_i (x_i − μ_new)² = ∑ w_i d_i² − (μ_new − μ)² ∑ w_i
+// genügt ein einziger O(n)-Pass pro Iteration ohne Allokation eines Gewichts-Slices.
+func studentTEM(data []float64, mu, s, nu, tol float64) (StudentT, bool) {
 	n := float64(len(data))
-	// w puffert die EM-Gewichte des Updates: die zweite Teilschleife verwendet
-	// dieselben Gewichte (altes μ, altes s²) wie die erste und braucht sie nur
-	// mit neuem μ — NeuBerechnen würde pro Iteration einen zusätzlichen O(n)-Pass
-	// mit Division pro Beobachtung kosten.
-	w := make([]float64, len(data))
+	type emSums struct {
+		sumW, sumWX, sumWD2 float64
+	}
 	for iter := 0; iter < studentTEMMax; iter++ {
-		s2 := s * s
-		sumW, sumWX := 0.0, 0.0
-		for i, x := range data {
-			d := x - mu
-			wi := (nu + 1) / (nu + d*d/s2)
-			w[i] = wi
-			sumW += wi
-			sumWX += wi * x
-		}
-		muNew := sumWX / sumW
+		invS2 := 1 / (s * s)
+		sums := parallelReduce(len(data), func(start, end int) emSums {
+			var acc emSums
+			for _, x := range data[start:end] {
+				d := x - mu
+				wi := (nu + 1) / (nu + d*d*invS2)
+				acc.sumW += wi
+				acc.sumWX += wi * x
+				acc.sumWD2 += wi * d * d
+			}
+			return acc
+		}, func(parts []emSums) emSums {
+			var tot emSums
+			for _, p := range parts {
+				tot.sumW += p.sumW
+				tot.sumWX += p.sumWX
+				tot.sumWD2 += p.sumWD2
+			}
+			return tot
+		})
 
-		sumWD := 0.0
-		for i, x := range data {
-			d := x - muNew
-			sumWD += w[i] * d * d
+		muNew := sums.sumWX / sums.sumW
+		deltaMu := muNew - mu
+		sumWD := sums.sumWD2 - deltaMu*deltaMu*sums.sumW
+		if sumWD < 0 {
+			sumWD = 0
 		}
 		sNew := math.Sqrt(sumWD / n)
 
 		if !IsFinite(muNew) || !IsFinite(sNew) || sNew <= 0 {
 			return StudentT{}, false
 		}
-		converged := math.Abs(muNew-mu) <= studentTEMTol*(1+math.Abs(mu)) &&
-			math.Abs(sNew-s) <= studentTEMTol*s
+		converged := math.Abs(muNew-mu) <= tol*(1+math.Abs(mu)) &&
+			math.Abs(sNew-s) <= tol*s
 		mu, s = muNew, sNew
 		if converged {
 			break

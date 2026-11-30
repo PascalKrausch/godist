@@ -59,6 +59,13 @@ func (z ZeroInflated) CDF(x float64) float64 {
 	return z.PZero + (1-z.PZero)*z.Base.CDF(x)
 }
 
+func (z ZeroInflated) cdfLeft(x float64) float64 {
+	if !z.valid() || x <= 0 {
+		return 0
+	}
+	return z.PZero + (1-z.PZero)*z.Base.CDF(math.Nextafter(x, math.Inf(-1)))
+}
+
 // freeParamCount zählt nur die frei geschätzten Parameter der Basis plus PZero.
 func (z ZeroInflated) freeParamCount() int {
 	return freeParamCount(z.Base) + 1

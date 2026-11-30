@@ -147,3 +147,75 @@ func TestSelectBestModelConsistencyWithSelectAllModels(t *testing.T) {
 			bestMetrics.SampleSize, matchingResult.Metrics.SampleSize)
 	}
 }
+
+func TestEvaluateFitParallelTiesConsistency(t *testing.T) {
+	// Erzeuge > parallelReduceThreshold Werte mit großen Tie-Blöcken über Chunk-Grenzen hinweg.
+	const n = 120_000
+	data := make([]float64, n)
+	for i := range data {
+		switch {
+		case i < 30_000:
+			data[i] = 0
+		case i < 70_000:
+			data[i] = 1.5
+		default:
+			data[i] = 1.5 + float64(i-70_000)*1e-4
+		}
+	}
+
+	zi := ZeroInflated{Base: Exponential{Lambda: 0.5}, PZero: 0.25}
+	m, err := EvaluateFit(zi, data)
+	if err != nil {
+		t.Fatalf("EvaluateFit(ZeroInflated) error: %v", err)
+	}
+	// Bei PZero = 0.25 und 30000/120000 = 0.25 Nullen ist bei x=0: F(0-) = 0, F(0) = 0.25;
+	// ECDF(0-) = 0, ECDF(0) = 0.25 -> kein Sprung-Artefakt bei 0.
+	if m.SampleSize != n || !m.Converged || !IsFinite(m.KSStatistic) || !IsFinite(m.RMSE) {
+		t.Fatalf("unexpected ZeroInflated metrics: %+v", m)
+	}
+	if m.KSStatistic < 0.2 {
+		t.Errorf("expected noticeable KSStatistic on tie block at 1.5, got %v", m.KSStatistic)
+	}
+}
+
+func TestOwenTAccuracy(t *testing.T) {
+	// Referenzwerte via feinerer Simpson-Quadratur auf [0, min(a, 12/|h|)].
+	refOwenT := func(h, a float64) float64 {
+		if a == 0 {
+			return 0
+		}
+		if a < 0 {
+			return -owenT(h, -a)
+		}
+		upper := a
+		if ah := math.Abs(h); ah > 0 && 12/ah < upper {
+			upper = 12 / ah
+		}
+		const steps = 4096 // gerade
+		dx := upper / steps
+		f := func(x float64) float64 {
+			return math.Exp(-0.5*h*h*(1+x*x)) / (1 + x*x)
+		}
+		sum := f(0) + f(upper)
+		for i := 1; i < steps; i++ {
+			w := 4.0
+			if i%2 == 0 {
+				w = 2.0
+			}
+			sum += w * f(float64(i)*dx)
+		}
+		return (sum * dx / 3) / (2 * math.Pi)
+	}
+
+	hs := []float64{0, 0.1, 0.5, 1.5, 3.0, 6.0, 10.0}
+	as := []float64{-3.0, -0.5, 0, 0.25, 0.99, 1.0, 1.5, 4.0, 20.0}
+	for _, h := range hs {
+		for _, a := range as {
+			got := owenT(h, a)
+			want := refOwenT(h, a)
+			if math.Abs(got-want) > 1e-13 {
+				t.Errorf("owenT(%g, %g) = %.15g, want %.15g (diff=%g)", h, a, got, want, math.Abs(got-want))
+			}
+		}
+	}
+}

@@ -89,6 +89,7 @@ func (f CauchyFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		return nil, ErrFitFailed
 	}
 
+	converged := false
 	for iter := 0; iter < 10000; iter++ {
 		sumW, sumWX := 0.0, 0.0
 		for _, x := range cleaned {
@@ -106,14 +107,15 @@ func (f CauchyFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		}
 		sNew := math.Sqrt(n / (2 * sumW))
 
-		converged := math.Abs(muNew-mu) <= 1e-12*(1+math.Abs(mu)) && math.Abs(sNew-s) <= 1e-12*s
+		done := math.Abs(muNew-mu) <= 1e-12*(1+math.Abs(mu)) && math.Abs(sNew-s) <= 1e-12*s
 		mu, s = muNew, sNew
-		if converged {
+		if done {
+			converged = true
 			break
 		}
 	}
 
-	if !IsFinite(mu) || !IsFinite(s) || s <= 0 {
+	if !converged || !IsFinite(mu) || !IsFinite(s) || s <= 0 {
 		return nil, ErrFitFailed
 	}
 	return Cauchy{Mu: mu, Scale: s}, nil

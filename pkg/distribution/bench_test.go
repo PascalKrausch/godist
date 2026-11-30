@@ -36,20 +36,74 @@ var benchFitters = []Fitter{
 // benchData erzeugt exponentialverteilte Daten aus SplitMix64 (Seed 42) per Inversionsmethode.
 // evaluation/bench.py (gen_data) implementiert dieselbe Erzeugung, sodass beide Seiten identische Eingaben fitten.
 func benchData(n int) []float64 {
+	return benchDataProfile("exp", n)
+}
+
+type benchProfile struct {
+	name string
+}
+
+var benchProfiles = []benchProfile{
+	{name: "exp"},
+	{name: "normal"},
+	{name: "smallscale"},
+	{name: "heavy"},
+}
+
+// benchDataProfile erzeugt deterministische Testdaten aus SplitMix64 (Seed 42) für
+// verschiedene Verteilungsstrukturen:
+//   - "exp":        Exp(1), rechtsschief, positiv
+//   - "normal":     N(0, 1), symmetrisch, mit Negativwerten (Box-Muller)
+//   - "smallscale": N(1, 0.002), positiv, kleine Skala (analog zu realen Messdaten wie density)
+//   - "heavy":      Pareto(1, 1.5), positiv, schwere Ränder (unendliche Varianz)
+func benchDataProfile(profile string, n int) []float64 {
 	const (
 		seed        uint64 = 42
 		goldenGamma uint64 = 0x9E3779B97F4A7C15
 	)
-	data := make([]float64, n)
-	state := seed
-	for i := range data {
-		state += goldenGamma
-		z := state
+	nextU := func(state *uint64) float64 {
+		*state += goldenGamma
+		z := *state
 		z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
 		z = (z ^ (z >> 27)) * 0x94D049BB133111EB
 		z ^= z >> 31
-		u := (float64(z>>11) + 0.5) / (1 << 53)
-		data[i] = -math.Log(u)
+		return (float64(z>>11) + 0.5) / (1 << 53)
+	}
+
+	data := make([]float64, n)
+	state := seed
+	switch profile {
+	case "exp":
+		for i := range data {
+			data[i] = -math.Log(nextU(&state))
+		}
+	case "normal", "smallscale":
+		for i := 0; i < n; {
+			u1 := nextU(&state)
+			u2 := nextU(&state)
+			r := math.Sqrt(-2 * math.Log(u1))
+			theta := 2 * math.Pi * u2
+			z0 := r * math.Cos(theta)
+			if profile == "smallscale" {
+				z0 = 1.0 + 0.002*z0
+			}
+			data[i] = z0
+			i++
+			if i < n {
+				z1 := r * math.Sin(theta)
+				if profile == "smallscale" {
+					z1 = 1.0 + 0.002*z1
+				}
+				data[i] = z1
+				i++
+			}
+		}
+	case "heavy":
+		for i := range data {
+			data[i] = math.Pow(nextU(&state), -1.0/1.5)
+		}
+	default:
+		panic("unbekanntes Benchmark-Profil: " + profile)
 	}
 	return data
 }
@@ -87,18 +141,45 @@ func BenchmarkFit(b *testing.B) {
 	}
 }
 
+// BenchmarkFitProfiles misst einzelne Fitter auf nicht-exponentiellen Datenstrukturen
+// (normalverteilt, kleinskaliert, schwere Ränder) bei n = 10_000.
+func BenchmarkFitProfiles(b *testing.B) {
+	const n = 10_000
+	for _, p := range benchProfiles {
+		if p.name == "exp" {
+			continue
+		}
+		data := benchDataProfile(p.name, n)
+		for _, f := range benchFitters {
+			b.Run(fmt.Sprintf("%s/%s/n=%d", p.name, f.Name(), n), func(b *testing.B) {
+				if _, err := f.Fit(data); err != nil {
+					b.Skipf("%s fit failed on %s: %v", f.Name(), p.name, err)
+				}
+				b.ReportAllocs()
+				for i := 0; i < b.N; i++ {
+					if _, err := f.Fit(data); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
+
 // BenchmarkSelectAllModels entspricht Fit plus Gütemetriken für alle Modelle; Vergleich zu AllModels in SciPy.
 func BenchmarkSelectAllModels(b *testing.B) {
-	for _, n := range benchSizes {
-		data := benchData(n)
-		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
-			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
-				if _, _, err := SelectAllModels(data); err != nil {
-					b.Fatal(err)
+	for _, p := range benchProfiles {
+		for _, n := range benchSizes {
+			data := benchDataProfile(p.name, n)
+			b.Run(fmt.Sprintf("%s/n=%d", p.name, n), func(b *testing.B) {
+				b.ReportAllocs()
+				for i := 0; i < b.N; i++ {
+					if _, _, err := SelectAllModels(data); err != nil {
+						b.Fatal(err)
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
 
