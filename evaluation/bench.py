@@ -74,20 +74,11 @@ def gen_data(n):
     return -np.log(u)
 
 
-def _beta_fit(data):
-    # Gleiche Randkonvention wie der Go-BetaFitter: 1 % der Spannweite als Zugabe.
-    lo, hi = float(np.min(data)), float(np.max(data))
-    margin = 0.01 * (hi - lo)
-    if margin == 0:
-        margin = 0.001
-    min_val = lo - margin
-    width = (hi + margin) - min_val
-    return beta_dist.fit(data, floc=min_val, fscale=width)
-
-
 # Reine Fit-Aufrufe, identisch zu fit_scipy in compare.py (ohne Metrikberechnung).
 FIT_CALLS = {
-    "Beta": _beta_fit,
+    # Freier 4-Parameter-Fit; das Go-Gegenstück schätzt Min/Max per ML
+    # (fitBetaAutoBounds), daher ist der freie Fit die passende Referenz.
+    "Beta": lambda d: beta_dist.fit(d),
     "Exponential": lambda d: expon.fit(d, floc=0),
     "Normal": lambda d: norm.fit(d),
     "SkewNormal": lambda d: skewnorm.fit(d),

@@ -43,10 +43,51 @@ jobs:
       - name: Python-Abhängigkeiten installieren
         run: pip install -r evaluation/requirements.txt
 
-      - name: Go gegen SciPy vergleichen
-        run: python evaluation/compare.py --path testdata/winequality-red.csv --column density --tol 1e-3
-      
-      
+      - name: Plot-Daten gegen SciPy vergleichen
+        run: |
+          python evaluation/compare_plot.py --path testdata/winequality-red.csv --column alcohol
+          python evaluation/compare_plot.py --path testdata/winequality-red.csv --column "citric acid" --zero-inflated
+
+  scipy-compare:
+    # Vergleich der Go-Fits gegen SciPy auf möglichst unterschiedlichen Daten:
+    # symmetrisch/normal, stark schief, Heavy-Tail, diskret mit Bindungen,
+    # Zero-Inflation, weiter Wertebereich und großer Stichprobenumfang.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: density, path: testdata/winequality-red.csv, column: density }
+          - { name: alcohol, path: testdata/winequality-red.csv, column: alcohol }
+          - { name: residual-sugar, path: testdata/winequality-red.csv, column: "residual sugar" }
+          - { name: chlorides, path: testdata/winequality-red.csv, column: chlorides }
+          - { name: quality, path: testdata/winequality-red.csv, column: quality }
+          - { name: citric-acid-zi, path: testdata/winequality-red.csv, column: "citric acid", extra: "--zero-inflated" }
+          - { name: sulfur-dioxide-white, path: testdata/winequality-white.csv, column: "free sulfur dioxide" }
+          - { name: density-white, path: testdata/winequality-white.csv, column: density }
+          - { name: rings-silverman, path: testdata/abalone_new.csv, column: Rings, extra: "--silverman --silverman-simulations=500" }
+          - { name: height-zi, path: testdata/abalone_new.csv, column: Height, extra: "--zero-inflated" }
+          - { name: alcohol-bootstrap, path: testdata/winequality-red.csv, column: alcohol, extra: "--bootstrap=500 --bootstrap-seed=42" }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Go einrichten
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: evaluation/requirements.txt
+
+      - name: Python-Abhängigkeiten installieren
+        run: pip install -r evaluation/requirements.txt
+
+      - name: Go gegen SciPy vergleichen (${{ matrix.name }})
+        run: python evaluation/compare.py --path "${{ matrix.path }}" --column "${{ matrix.column }}" --tol 1e-3 ${{ matrix.extra }}
 
   json-consumers:
     # Prüft die JSON-Ausgabe aus Sicht eines Python-Consumers (Schema + Client).

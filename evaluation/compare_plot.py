@@ -20,6 +20,7 @@ from scipy.stats import (
     burr12,
     expon,
     fisk,
+    gaussian_kde,
     gengamma,
     genextreme,
     invgauss,
@@ -38,14 +39,51 @@ from scipy.stats import (
     weibull_min,
 )
 
+import sys
+import os
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _here)
+sys.path.insert(0, os.path.dirname(_here))
+import silverman_reference
+
 from evaluation.compare import load_data
 
 REPO = Path(__file__).resolve().parents[1]
 
 
+class _ZeroInflated:
+    """SciPy-Pendant für ZeroInflated auf dem Plot-Raster.
+
+    PDF ist das gemischte Maß: Punktmasse p0 bei x = 0, sonst
+    (1 − p0) · Basis-PDF; CDF = p0 + (1 − p0) · F_Basis für x >= 0.
+    """
+
+    def __init__(self, base, p0):
+        self._base = base
+        self._p0 = p0
+
+    def pdf(self, x):
+        x = np.asarray(x, dtype=float)
+        out = np.zeros_like(x)
+        pos = x > 0
+        out[pos] = (1 - self._p0) * self._base.pdf(x[pos])
+        out[x == 0] = self._p0
+        return out
+
+    def cdf(self, x):
+        x = np.asarray(x, dtype=float)
+        return np.where(
+            x < 0,
+            0.0,
+            self._p0 + (1 - self._p0) * self._base.cdf(np.maximum(x, 0)),
+        )
+
+
 def frozen_from_params(name, params):
     """Baut die SciPy-Verteilung mit den Parametern aus der Go-Payload (gleiche Namen wie in internal/plot)."""
     p = {item["name"]: item["value"] for item in params}
+    if name.startswith("ZI-"):
+        return _ZeroInflated(frozen_from_params(name[3:], params), p["p_zero"])
     if name == "Weibull":
         return weibull_min(p["shape"], loc=0, scale=p["scale"])
     if name == "Gamma":
@@ -92,8 +130,10 @@ def frozen_from_params(name, params):
     raise ValueError(f"Unbekanntes Modell in Payload: {name}")
 
 
-def run_go_payload(path, column, bins):
+def run_go_payload(path, column, bins, zero_inflated=False):
     cmd = ["go", "run", "./evaluation/payloaddump", "-file", path, "-column", column, "-bins", str(bins)]
+    if zero_inflated:
+        cmd.append("-zero-inflated")
     proc = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise RuntimeError(f"payloaddump fehlgeschlagen:\n{proc.stderr or proc.stdout}")
@@ -118,10 +158,12 @@ def main():
     parser.add_argument("--column", required=True)
     parser.add_argument("--bins", type=int, default=0, help="Klassenanzahl (0 = automatisch wie im Dashboard)")
     parser.add_argument("--tol", type=float, default=1e-9, help="maximale absolute Abweichung für Dichte, CDF und ECDF")
+    parser.add_argument("--zero-inflated", action="store_true", help="Nur Zero-Inflated-Modelle (ZI-*) vergleichen")
+    parser.add_argument("--kde-tol", type=float, default=0.02, help="relative Toleranz der KDE-Dichte (bezogen auf das Maximum; Go kappt Kernel bei ±3h)")
     args = parser.parse_args()
 
     data, col_name = load_data(args.path, args.column)
-    payload = run_go_payload(args.path, args.column, args.bins)
+    payload = run_go_payload(args.path, args.column, args.bins, args.zero_inflated)
 
     mismatches = []
     n = len(data)
@@ -149,10 +191,43 @@ def main():
     if ecdf_diff > args.tol:
         mismatches.append(f"ECDF: Abweichung {ecdf_diff:.3g}")
 
+    kde_line = "KDE:        nicht vorhanden"
+    kde = payload.get("kde") or {}
+    go_kde_density = kde.get("density")
+    if go_kde_density:
+        sorted_data = np.sort(data)
+        std = float(np.std(data, ddof=1))
+        py_silverman = silverman_reference.silverman_bandwidth(sorted_data, std)
+        go_silverman = kde.get("silverman")
+        go_bandwidth = kde.get("bandwidth")
+        if go_silverman is not None and abs(go_silverman - py_silverman) > args.tol:
+            mismatches.append(
+                f"KDE Silverman-Bandbreite: Go={go_silverman:.6g} Python={py_silverman:.6g}"
+            )
+        if go_bandwidth is not None and go_silverman is not None and abs(go_bandwidth - go_silverman) > args.tol:
+            mismatches.append(
+                f"KDE Bandbreite: Go={go_bandwidth:.6g} erwartet Silverman={go_silverman:.6g} (Faktor 1)"
+            )
+        if std > 0 and go_bandwidth:
+            # gaussian_kde: Kernel-Std = bw_method · std(ddof=1); Go-Kappe ±3h
+            # lässt die Dichte minimal unter der vollen KDE liegen.
+            kde_ref = gaussian_kde(data, bw_method=go_bandwidth / std)
+            sci_kde = kde_ref.evaluate(grid)
+            go_kde = np.array(
+                [np.nan if v is None else v for v in go_kde_density], dtype=float
+            )
+            valid = np.isfinite(go_kde)
+            kde_diff = float(np.max(np.abs(go_kde[valid] - sci_kde[valid])))
+            kde_rel = kde_diff / max(float(np.max(sci_kde)), 1e-300)
+            kde_line = f"KDE:        max. Abweichung {kde_diff:.3g} (relativ {kde_rel:.3g})"
+            if kde_rel > args.kde_tol:
+                mismatches.append(f"KDE-Dichte: relative Abweichung {kde_rel:.3g} > {args.kde_tol}")
+
     print(f"\nPlot-Vergleich: {args.path} / {col_name}")
     print(f"Beobachtungen: {n}, Klassen: {len(go_counts)}, Rasterpunkte: {len(grid)}")
     print(f"Histogramm: Klassenanzahl abweichend {count_mismatch}, max. Dichte-Abweichung {density_diff:.3g}")
     print(f"ECDF:       max. Abweichung {ecdf_diff:.3g}")
+    print(kde_line)
     print()
     print(f"{'Verteilung':<13} {'max |Δ PDF|':>13} {'max |Δ CDF|':>13} {'null (Go)':>10} {'Finit-Diff.':>12}")
     print("-" * 66)

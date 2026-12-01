@@ -21,6 +21,7 @@ func main() {
 	column := flag.String("column", "", "CSV: Spaltenname oder 0-basierter Index")
 	bins := flag.Int("bins", 0, "Klassenanzahl (0 = automatisch)")
 	kde := flag.Float64("kde", 0, "KDE-Glättungsfaktor (0 = automatisch)")
+	zeroInflated := flag.Bool("zero-inflated", false, "Nur Zero-Inflated-Modelle (ZI-*) ausgeben")
 	flag.Parse()
 
 	if *filePath == "" {
@@ -34,7 +35,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	results, _, err := distribution.SelectAllModels(ds.Values)
+	policy := distribution.PolicyFastFail
+	if *zeroInflated {
+		policy = distribution.PolicyZeroInflated
+	}
+	results, _, err := distribution.SelectAllModelsWithPolicy(ds.Values, policy)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Fehler: %v\n", err)
 		os.Exit(1)

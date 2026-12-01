@@ -1,6 +1,7 @@
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -10,6 +11,9 @@ import warnings
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import silverman_reference
 from scipy.stats import (
     beta as beta_dist,
     burr12,
@@ -40,9 +44,11 @@ def load_data(path, column):
     if path.lower().endswith(".json"):
         df = pd.read_json(path)
     else:
+        # Delimiter per Sniffer: winequality nutzt ";", abalone ",".
         df = pd.read_csv(
             path,
-            sep=";" if path.lower().endswith(".csv") else ",",
+            sep=None,
+            engine="python",
             quotechar='"',
             skipinitialspace=True,
         )
@@ -74,13 +80,14 @@ def build_go_binary(target_dir):
     return binary
 
 
-def run_go(binary, path, column):
+def run_go(binary, path, column, extra_args=()):
     cmd = [
         binary,
         "-file", path,
         "-column", column,
         "-all",
         "-format=json",
+        *extra_args,
     ]
 
     proc = subprocess.run(
@@ -125,7 +132,7 @@ DESCRIPTIVE_KEYS = [
 
 
 def describe_scipy(data):
-    """Referenz für internal/stats: ddof=1, Quantile linear (Typ 7), Schiefe und Excess-Kurtosis ohne Bias-Korrektur."""
+    """Referenz für internal/stats: ddof=1, Quantile linear (Typ 7), Schiefe und Excess-Kurtosis bias-korrigiert (G1/G2)."""
     x = np.sort(data)
     n = len(x)
     std = float(np.std(x, ddof=1)) if n >= 2 else float("nan")
@@ -209,7 +216,104 @@ def fit_gengamma_mle(data):
     return -float(best.fun), a, c, scale
 
 
+# ZeroInflatable-Basen aus pkg/distribution/catalog.go; der CLI FIT-Modus
+# firmiert daraus ZI-<Basis>-Kandidaten.
+ZI_BASES = [
+    "Weibull", "LogNormal", "Gamma", "Exponential", "Rayleigh",
+    "LogLogistic", "BurrXII", "Pareto", "ChiSquare", "InverseGaussian",
+    "GeneralizedGamma",
+]
+ZI_NAMES = ["ZI-" + base for base in ZI_BASES]
+
+# Modellnamen des Standardlaufs (PolicyFastFail).
+BASE_NAMES = [
+    "Gumbel", "GEV", "Beta", "LogNormal", "Gamma",
+    "Normal", "SkewNormal", "Weibull", "Exponential",
+    "Laplace", "Logistic", "LogLogistic", "Rayleigh", "Pareto", "ChiSquare", "Cauchy", "StudentT",
+    "BurrXII", "InverseGaussian", "GeneralizedGamma",
+]
+
+
+def ks_grouped(data, cdf, cdf_left=None):
+    """KS-Statistik nach Go-Konvention (evaluateFitSorted): Bindungsgruppen
+    und Sprungstellen werden gemeinsam betrachtet. cdf_left(x) = F(x-), für
+    stetige Verteilungen identisch zu cdf(x)."""
+    x = np.sort(np.asarray(data, dtype=float))
+    n = len(x)
+    if cdf_left is None:
+        cdf_left = cdf
+    ks = 0.0
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and x[j] == x[i]:
+            j += 1
+        model_right = float(np.asarray(cdf(x[i]), dtype=float))
+        model_left = float(np.asarray(cdf_left(x[i]), dtype=float))
+        ks = max(ks, abs(model_left - i / n), abs(model_right - j / n))
+        i = j
+    return ks
+
+
+def fit_scipy_zi(name, data):
+    """SciPy-Referenz für ZeroInflated: geschlossene MLE p0 = Anteil der Nullen,
+    Basisverteilung per MLE auf den positiven Werten.
+
+    LogLik = n0·ln(p0) + npos·ln(1−p0) + LL_Basis(positiv), k = k_Basis + 1.
+    Die CDF ist p0 + (1−p0)·F_Basis(x) für x > 0 und besitz eine Sprungstelle
+    bei 0; KS und RMSE werden daher mit der Go-Grouped-Variante berechnet.
+    """
+    base_name = name[3:]
+    if base_name not in ZI_BASES:
+        raise ValueError(f"Unbekannte Zero-Inflated-Verteilung: {name}")
+    data = np.asarray(data, dtype=float)
+    if np.any(data < 0):
+        raise ValueError(f"{name}: Negative Werte werden von Go abgelehnt")
+    zeros = int(np.count_nonzero(data == 0))
+    positives = data[data > 0]
+    n = len(data)
+    if zeros == 0:
+        raise ValueError(f"{name}: keine Nullwerte, Zero-Inflation nicht sinnvoll")
+    if len(positives) == 0:
+        raise ValueError(f"{name}: keine positiven Werte für die Basisverteilung")
+
+    base = fit_scipy(base_name, positives)
+    p0 = zeros / n
+    npos = len(positives)
+    loglik = base["loglik"] + zeros * math.log(p0) + npos * math.log1p(-p0)
+    k = base["k"] + 1
+
+    base_cdf = base["cdf"]
+
+    def cdf(x):
+        xa = np.asarray(x, dtype=float)
+        vals = p0 + (1 - p0) * base_cdf(np.where(xa > 0, xa, 1e-300))
+        return np.where(xa >= 0, vals, 0.0)
+
+    def cdf_left(x):
+        xa = np.asarray(x, dtype=float)
+        return np.where(xa > 0, cdf(xa), 0.0)
+
+    params = dict(base["params"])
+    params["p_zero"] = p0
+
+    return {
+        "params": params,
+        "loglik": float(loglik),
+        "aic": float(2 * k - 2 * loglik),
+        "bic": float(k * math.log(n) - 2 * loglik),
+        "ks": ks_grouped(data, cdf, cdf_left),
+        "rmse": cdf_rmse(data, cdf),
+        "n": n,
+        "k": k,
+        "degenerate": bool(base.get("degenerate")),
+        "cdf": cdf,
+    }
+
+
 def fit_scipy(name, data):
+    if name.startswith("ZI-"):
+        return fit_scipy_zi(name, data)
     n = len(data)
     degenerate = False
 
@@ -420,6 +524,8 @@ def fit_scipy(name, data):
         cdf = lambda x: burr12.cdf(x, c, d, loc=0, scale=scale)
         params = {"scale": scale, "shape_c": c, "shape_k": d}
         k = 3
+        # Go lehnt Fits mit c oder k über 1e6 ab (Grenzfall, MLE nicht eindeutig).
+        degenerate = c > 1e6 or d > 1e6
 
     elif name == "InverseGaussian":
         # Go-Fitter: geschlossene MLE (mu = mean, lambda = 1/(mean(1/x) − 1/mean(x))).
@@ -470,7 +576,209 @@ def fit_scipy(name, data):
         "n": n,
         "k": k,
         "degenerate": degenerate,
+        "cdf": cdf,
     }
+
+
+class _ZIDist:
+    """SciPy-Pendant für ZeroInflated.Quantile: 0 für p <= p0, sonst
+    das (p − p0)/(1 − p0)-Quantil der Basisverteilung."""
+
+    def __init__(self, base, p0):
+        self._base = base
+        self._p0 = p0
+
+    def ppf(self, p):
+        p = np.asarray(p, dtype=float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            cond = p <= self._p0
+            out = np.where(cond, 0.0, self._base.ppf((p - self._p0) / (1 - self._p0)))
+        return out
+
+
+def scipy_dist_from_params(name, params):
+    """Baut die SciPy-Verteilung aus den Go-Parametern (Dict name -> Wert).
+
+    Dient dem parametrischen Bootstrap: Go zieht aus dist.Quantile, die
+    Referenz aus der SciPy-Umkehrfunktion mit denselben Parametern.
+    """
+    if name.startswith("ZI-"):
+        return _ZIDist(scipy_dist_from_params(name[3:], params), float(params["p_zero"]))
+    p = params
+    if name == "Weibull":
+        return weibull_min(p["shape"], loc=0, scale=p["scale"])
+    if name == "Gamma":
+        return gamma(p["alpha"], loc=0, scale=p["scale"])
+    if name == "LogNormal":
+        return lognorm(p["sigma"], loc=0, scale=math.exp(p["mu"]))
+    if name == "Normal":
+        return norm(loc=p["mu"], scale=p["sigma"])
+    if name == "SkewNormal":
+        return skewnorm(p["alpha"], loc=p["xi"], scale=p["omega"])
+    if name == "Gumbel":
+        return gumbel_r(loc=p["mu"], scale=p["beta"])
+    if name == "GEV":
+        # Go GEV{Xi} entspricht genextreme(c = -xi, loc, scale).
+        return genextreme(-p["xi"], loc=p["mu"], scale=p["sigma"])
+    if name == "Exponential":
+        return expon(loc=0, scale=1.0 / p["rate"])
+    if name == "Laplace":
+        return laplace(loc=p["mu"], scale=p["scale"])
+    if name == "Logistic":
+        return logistic(loc=p["mu"], scale=p["scale"])
+    if name == "LogLogistic":
+        return fisk(p["shape"], loc=0, scale=p["scale"])
+    if name == "Rayleigh":
+        return rayleigh(loc=0, scale=p["scale"])
+    if name == "Pareto":
+        return pareto(p["shape"], loc=0, scale=p["scale"])
+    if name == "ChiSquare":
+        return chi2(p["df"], loc=0, scale=1)
+    if name == "Cauchy":
+        return cauchy(loc=p["mu"], scale=p["scale"])
+    if name == "StudentT":
+        return student_t(p["nu"], loc=p["mu"], scale=p["scale"])
+    if name == "BurrXII":
+        return burr12(p["shape_c"], p["shape_k"], loc=0, scale=p["scale"])
+    if name == "InverseGaussian":
+        return invgauss(p["mu"] / p["lambda"], loc=0, scale=p["lambda"])
+    if name == "GeneralizedGamma":
+        return gengamma(p["shape"], p["power"], loc=0, scale=p["scale"])
+    if name == "Beta":
+        return beta_dist(p["alpha"], p["beta"], loc=p["min"], scale=p["max"] - p["min"])
+    raise ValueError(f"Unbekanntes Modell für Parametermapping: {name}")
+
+
+def _percentile_ci(values, level):
+    """Mittelwert und Perzentil-Intervall (Typ 7) wie bootstrapCI in Go."""
+    vals = np.sort(np.asarray(values, dtype=float))
+    mean = float(np.mean(vals))
+    alpha = 1 - level
+    lo, hi = np.percentile(vals, [100 * alpha / 2, 100 * (1 - alpha / 2)])
+    return mean, float(lo), float(hi)
+
+
+def python_bootstrap(name, data, go_params, method, level, replicates, seed):
+    """Bootstrap-Referenz: fit_scipy auf selbst gezogenen Stichproben.
+
+    nonparametric: Ziehen mit Zurücklegen aus den Daten.
+    parametric: Ziehen aus der SciPy-Verteilung mit den Go-Parametern.
+    Liefert (params, metrics, failed); params/metrics sind
+    {name: (mean, lo, hi)}.
+    """
+    rng = np.random.default_rng(seed if seed else 12345)
+    n = len(data)
+    dist = None
+    if method == "parametric":
+        dist = scipy_dist_from_params(name, go_params)
+
+    param_vals = {key: [] for key in go_params}
+    metric_vals = {"aic": [], "bic": [], "ks": [], "rmse": []}
+    failed = 0
+
+    for _ in range(replicates):
+        if method == "parametric":
+            u = rng.random(n)
+            u = np.clip(u, np.nextafter(0.0, 1.0), np.nextafter(1.0, 0.0))
+            sample = np.asarray(dist.ppf(u), dtype=float)
+            if not np.all(np.isfinite(sample)):
+                failed += 1
+                continue
+        else:
+            sample = data[rng.integers(0, n, n)]
+        try:
+            sr = fit_scipy(name, sample)
+        except Exception:
+            failed += 1
+            continue
+        for key, value in sr["params"].items():
+            if key in param_vals and math.isfinite(value):
+                param_vals[key].append(value)
+        for key in metric_vals:
+            value = sr[key]
+            if math.isfinite(value):
+                metric_vals[key].append(value)
+
+    params = {
+        key: _percentile_ci(vals, level)
+        for key, vals in param_vals.items()
+        if len(vals) >= 2
+    }
+    metrics = {
+        key: _percentile_ci(vals, level)
+        for key, vals in metric_vals.items()
+        if len(vals) >= 2
+    }
+    return params, metrics, failed
+
+
+def _check_ci(entry, py_ci, label, width_tol, mismatches):
+    """Vergleicht ein (mean, lo, hi)-Tripel; width_tol ist relativ zur KI-Breite."""
+    if py_ci is None:
+        mismatches.append(f"{label}: kein Python-Pendant")
+        return
+    mean, lo, hi = py_ci
+    width = entry["hi"] - entry["lo"]
+    scale = max(abs(width), 1e-12)
+    for tag, go_val, py_val in (
+        ("mean", entry["mean"], mean),
+        ("lo", entry["lo"], lo),
+        ("hi", entry["hi"], hi),
+    ):
+        if abs(go_val - py_val) > width_tol * scale:
+            mismatches.append(
+                f"{label}.{tag}: Go={go_val:.6g} Py={py_val:.6g} "
+                f"(KI-Breite {width:.4g})"
+            )
+
+
+def compare_bootstrap(model, data, args, mismatches):
+    """Vergleicht den Bootstrap-Block eines Go-Modells mit der Python-Referenz."""
+    name = model["name"]
+    boot = model.get("bootstrap") or {}
+    label = f"Bootstrap {name}"
+
+    if boot.get("requested") != args.bootstrap:
+        mismatches.append(
+            f"{label}: requested={boot.get('requested')} erwartet {args.bootstrap}"
+        )
+    if boot.get("replicates", 0) + boot.get("failed", 0) != boot.get("requested"):
+        mismatches.append(f"{label}: replicates+failed != requested")
+    if abs(boot.get("level", 0) - args.bootstrap_level) > 1e-12:
+        mismatches.append(
+            f"{label}: level={boot.get('level')} erwartet {args.bootstrap_level}"
+        )
+    if boot.get("method") != args.bootstrap_method:
+        mismatches.append(
+            f"{label}: method={boot.get('method')} erwartet {args.bootstrap_method}"
+        )
+    if args.bootstrap_seed and boot.get("seed") != args.bootstrap_seed:
+        mismatches.append(
+            f"{label}: seed={boot.get('seed')} erwartet {args.bootstrap_seed}"
+        )
+
+    go_params = model.get("params") or {}
+    py_params, py_metrics, py_failed = python_bootstrap(
+        name,
+        data,
+        go_params,
+        args.bootstrap_method,
+        args.bootstrap_level,
+        args.bootstrap,
+        args.bootstrap_seed,
+    )
+    if py_failed:
+        print(f"  ({label}: {py_failed} Python-Replikate fehlgeschlagen)")
+
+    for entry in boot.get("params", []):
+        _check_ci(entry, py_params.get(entry["name"]), f"{label} Param {entry['name']}", args.boot_tol, mismatches)
+    for key, entry in (boot.get("metrics") or {}).items():
+        _check_ci(entry, py_metrics.get(key), f"{label} Metrik {key}", args.boot_tol, mismatches)
+
+    print(
+        f"{label:<20} replicates={boot.get('replicates')} "
+        f"failed={boot.get('failed')} (Python failed={py_failed})"
+    )
 
 
 def main():
@@ -485,11 +793,84 @@ def main():
         default=1e-3,
         help="maximale Abweichung für AIC und KS, sonst Exit-Code 1",
     )
+    parser.add_argument(
+        "--zero-inflated",
+        action="store_true",
+        help="Nur Zero-Inflated-Modelle (ZI-*) vergleichen; benötigt Nullwerte in den Daten",
+    )
+    parser.add_argument(
+        "--silverman",
+        action="store_true",
+        help="Zusätzlich den Silverman-Test gegen die Python-Referenz vergleichen",
+    )
+    parser.add_argument("--silverman-modes", type=int, default=1)
+    parser.add_argument("--silverman-simulations", type=int, default=1000)
+    parser.add_argument("--silverman-seed", type=int, default=1)
+    parser.add_argument(
+        "--silverman-tol",
+        type=float,
+        default=1e-3,
+        help="relative Toleranz für die Silverman-Bandbreiten",
+    )
+    parser.add_argument(
+        "--silverman-p-tol",
+        type=float,
+        default=0.2,
+        help="absolute Toleranz für den Silverman-p-Wert (Monte-Carlo, RNGs unterscheiden sich)",
+    )
+    parser.add_argument(
+        "--bootstrap",
+        type=int,
+        default=0,
+        help="Bootstrap-Wiederholungen für das beste Modell; vergleicht die Konfidenzintervalle mit einer Python-Referenz",
+    )
+    parser.add_argument(
+        "--bootstrap-method",
+        choices=["nonparametric", "parametric"],
+        default="nonparametric",
+    )
+    parser.add_argument("--bootstrap-seed", type=int, default=0)
+    parser.add_argument("--bootstrap-level", type=float, default=0.95)
+    parser.add_argument(
+        "--boot-tol",
+        type=float,
+        default=0.5,
+        help="relative Toleranz (bezogen auf die KI-Breite) für den Bootstrap-Vergleich",
+    )
     args = parser.parse_args()
 
     data, col_name = load_data(args.path, args.column)
+
+    if args.zero_inflated and (np.any(data < 0) or not np.any(data == 0)):
+        print(
+            "Zero-Inflated-Vergleich übersprungen: die Daten enthalten "
+            "keine Nullwerte oder negative Werte."
+        )
+        return
+
+    extra_args = []
+    if args.zero_inflated:
+        extra_args.append("-zero-inflated")
+    if args.silverman:
+        extra_args += [
+            "-silverman",
+            f"-silverman-modes={args.silverman_modes}",
+            f"-silverman-simulations={args.silverman_simulations}",
+            f"-silverman-seed={args.silverman_seed}",
+        ]
+    if args.bootstrap > 0:
+        extra_args += [
+            f"-bootstrap={args.bootstrap}",
+            f"-bootstrap-method={args.bootstrap_method}",
+            f"-bootstrap-seed={args.bootstrap_seed}",
+            f"-bootstrap-model=best",
+            f"-bootstrap-ci={args.bootstrap_level}",
+        ]
+
     with tempfile.TemporaryDirectory() as tmp:
-        go_result = run_go(build_go_binary(tmp), args.path, args.column)
+        go_result = run_go(
+            build_go_binary(tmp), args.path, args.column, extra_args
+        )
 
     go_models = {
         model["name"]: model
@@ -514,12 +895,8 @@ def main():
 
     mismatches = []
     scipy_results = {}
-    for name in [
-        "Gumbel", "GEV", "Beta", "LogNormal", "Gamma",
-        "Normal", "SkewNormal", "Weibull", "Exponential",
-        "Laplace", "Logistic", "LogLogistic", "Rayleigh", "Pareto", "ChiSquare", "Cauchy", "StudentT",
-        "BurrXII", "InverseGaussian", "GeneralizedGamma",
-    ]:
+    names = ZI_NAMES if args.zero_inflated else BASE_NAMES
+    for name in names:
         try:
             scipy_results[name] = fit_scipy(name, data)
         except Exception as exc:
@@ -571,6 +948,73 @@ def main():
     for key, go_val, sci_val, diff in desc_rows:
         print(f"{key:<10} {go_val:>14.6f} {sci_val:>14.6f} {diff:>12.2e}")
     mismatches.extend(desc_mismatches)
+
+    if args.silverman:
+        go_sil = go_result.get("silverman_test")
+        if not go_sil:
+            mismatches.append("silverman_test fehlt in der Go-Ausgabe")
+        else:
+            py_sil = silverman_reference.silverman_test(
+                data,
+                args.silverman_modes,
+                args.silverman_simulations,
+                args.silverman_seed,
+            )
+            print("\nSilverman-Test")
+            print(f"{'Feld':<22}{'Go':>16}{'Python':>16}{'Delta':>14}")
+            print("-" * 68)
+            rows = [
+                ("modes", go_sil.get("modes"), py_sil["modes"], 0),
+                (
+                    "critical_bandwidth",
+                    go_sil.get("critical_bandwidth"),
+                    py_sil["critical_bandwidth"],
+                    None,
+                ),
+                (
+                    "reference_bandwidth",
+                    go_sil.get("reference_bandwidth"),
+                    py_sil["reference_bandwidth"],
+                    None,
+                ),
+                (
+                    "bandwidth_ratio",
+                    go_sil.get("bandwidth_ratio"),
+                    py_sil["bandwidth_ratio"],
+                    None,
+                ),
+                ("p_value", go_sil.get("p_value"), py_sil["p_value"], args.silverman_p_tol),
+                ("simulations", go_sil.get("simulations"), py_sil["simulations"], 0),
+                ("seed", go_sil.get("seed"), py_sil["seed"], 0),
+            ]
+            for key, go_val, py_val, abs_tol in rows:
+                diff = (go_val or 0) - py_val
+                print(f"{key:<22}{go_val!s:>16}{py_val!s:>16}{diff:>14.3g}")
+                if key in ("critical_bandwidth", "reference_bandwidth", "bandwidth_ratio"):
+                    scale = max(abs(py_val), 1e-12)
+                    if abs(diff) > args.silverman_tol * scale:
+                        mismatches.append(
+                            f"Silverman {key}: Go={go_val} Python={py_val}"
+                        )
+                elif abs_tol is not None and abs(diff) > abs_tol:
+                    mismatches.append(
+                        f"Silverman {key}: Go={go_val} Python={py_val} "
+                        f"(Toleranz {abs_tol})"
+                    )
+                elif key in ("modes", "simulations", "seed") and go_val != py_val:
+                    mismatches.append(
+                        f"Silverman {key}: Go={go_val} Python={py_val}"
+                    )
+
+    if args.bootstrap > 0:
+        booted = [
+            m for m in go_result.get("models", []) if m.get("bootstrap")
+        ]
+        if not booted:
+            mismatches.append("Bootstrap: kein Modell mit Bootstrap-Ergebnis")
+        print("\nBootstrap-Vergleich")
+        for model in booted:
+            compare_bootstrap(model, data, args, mismatches)
 
     if go_result.get("best_distribution"):
         print(
