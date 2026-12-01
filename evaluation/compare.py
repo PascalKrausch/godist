@@ -837,6 +837,12 @@ def main():
         default=0.5,
         help="relative Toleranz (bezogen auf die KI-Breite) für den Bootstrap-Vergleich",
     )
+    parser.add_argument(
+        "--param-tol",
+        type=float,
+        default=0.05,
+        help="relative Toleranz für den Direktvergleich der Modellparameter",
+    )
     args = parser.parse_args()
 
     data, col_name = load_data(args.path, args.column)
@@ -939,6 +945,64 @@ def main():
             f"LogLik SciPy={sr['loglik']:.3f}"
         )
 
+        # Direkter Parametervergleich: beide Referenzen benennen die
+        # Parameter gleich, daher ist ein Abgleich der Werte möglich.
+        go_params = gr.get("params") or {}
+        sci_params = sr["params"]
+        param_keys = set(go_params) | set(sci_params)
+        only_go = sorted(k for k in param_keys if k not in sci_params)
+        only_sci = sorted(k for k in param_keys if k not in go_params)
+        if only_go or only_sci:
+            mismatches.append(
+                f"{name}: Parametersatz weicht ab "
+                f"(nur Go: {only_go}, nur SciPy: {only_sci})"
+            )
+        max_rel = 0.0
+        for key in sorted(param_keys):
+            if key not in go_params or key not in sci_params:
+                continue
+            gv = float(go_params[key])
+            sv = float(sci_params[key])
+            if not (math.isfinite(gv) and math.isfinite(sv)):
+                mismatches.append(
+                    f"{name}.{key}: nicht endlich (Go={gv}, SciPy={sv})"
+                )
+                continue
+            denom = max(abs(gv), abs(sv), 1e-9)
+            rel = abs(gv - sv) / denom
+            max_rel = max(max_rel, rel)
+            if rel > args.param_tol:
+                mismatches.append(
+                    f"{name}.{key}: Parameter-Abweichung "
+                    f"Go={gv:.6g} SciPy={sv:.6g} (rel {rel:.3g} > {args.param_tol})"
+                )
+        print(f"  max. Parameter-Rel-Abw.: {max_rel:.3g}")
+
+    # Modellauswahl: Go-Sieger gegen SciPy-Sieger. Degenerierte
+    # SciPy-Fits sind ausgeschlossen, weil Go solche Kandidaten ablehnt.
+    go_best = go_result.get("best_distribution")
+    scipy_best_name, scipy_best = None, None
+    for sname, sres in scipy_results.items():
+        if sres.get("degenerate"):
+            continue
+        if scipy_best is None or sres["aic"] < scipy_best["aic"]:
+            scipy_best_name, scipy_best = sname, sres
+    go_best_aic = (
+        go_models[go_best]["aic"] if go_best in go_models else float("nan")
+    )
+    if scipy_best is None:
+        print("\nSieger-Vergleich übersprungen: kein SciPy-Fit erfolgreich.")
+    else:
+        if go_best != scipy_best_name:
+            mismatches.append(
+                f"best_distribution: Go={go_best} (AIC {go_best_aic:.2f}) "
+                f"SciPy={scipy_best_name} (AIC {scipy_best['aic']:.2f})"
+            )
+        print(
+            f"\nSieger: Go={go_best} (AIC {go_best_aic:.2f}), "
+            f"SciPy={scipy_best_name} (AIC {scipy_best['aic']:.2f})"
+        )
+
     desc_rows, desc_mismatches = compare_descriptive(
         go_result.get("descriptive", {}), describe_scipy(data), args.tol
     )
@@ -1015,18 +1079,6 @@ def main():
         print("\nBootstrap-Vergleich")
         for model in booted:
             compare_bootstrap(model, data, args, mismatches)
-
-    if go_result.get("best_distribution"):
-        print(
-            "\nGo-Sieger:",
-            go_result["best_distribution"],
-        )
-
-    if scipy_results:
-        best_scipy = min(
-            scipy_results.items(), key=lambda item: item[1]["aic"]
-        )
-        print("SciPy-Sieger:", best_scipy[0])
 
     if mismatches:
         print(f"\nAbweichungen über Toleranz {args.tol}:")
