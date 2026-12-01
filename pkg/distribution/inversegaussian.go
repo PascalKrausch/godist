@@ -27,6 +27,9 @@ func (g InverseGaussian) ParamNames() []string {
 // logPhi liefert ln Φ(z) der Standardnormalverteilung. Für sehr negative z
 // wird die Mills-Ratio-Asymptotik genutzt, weil erfc dort unterläuft.
 func logPhi(z float64) float64 {
+	if z > 8.5 {
+		return 0
+	}
 	if z < -15 {
 		iz := 1 / (z * z)
 		series := 1 - iz + 3*iz*iz - 15*iz*iz*iz + 105*iz*iz*iz*iz - 945*iz*iz*iz*iz*iz

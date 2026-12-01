@@ -207,6 +207,12 @@ func (f BurrXIIFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		FuncEvaluations:   10000,
 		GradEvaluations:   10000,
 	}
+	polishSettings := &optimize.Settings{
+		GradientThreshold: 1e-7,
+		MajorIterations:   1000,
+		FuncEvaluations:   10000,
+		GradEvaluations:   10000,
+	}
 	// Die Likelihood hat neben dem Inneren einen Grat zur Weibull-Grenzform
 	// (k → 0, Skala → ∞). Ein Lauf vom Log-Logistic-Start kann in einem inneren
 	// lokalen Maximum enden, obwohl dort die Likelihood niedriger liegt als am
@@ -227,7 +233,7 @@ func (f BurrXIIFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		err        error
 	}
 
-	runBurrStarts := func(prof burrProfile, mLog float64, startPoints [][]float64) []burrCandidate {
+	runBurrStarts := func(prof burrProfile, mLog float64, startPoints [][]float64, checkBoundary bool, optSettings *optimize.Settings) []burrCandidate {
 		pn := float64(len(prof.y))
 		return runParallel(startPoints, func(_ int, initial []float64) burrCandidate {
 			local := prof
@@ -253,7 +259,7 @@ func (f BurrXIIFitter) Fit(data []float64) (ContinuousDistribution, error) {
 					grad[1] = -dB / pn
 				},
 			}
-			result, err := optimize.Minimize(prob, initial, settings, &optimize.LBFGS{})
+			result, err := optimize.Minimize(prob, initial, optSettings, &optimize.LBFGS{})
 			if err != nil && !isBenignOptimizeErr(err) {
 				return burrCandidate{boundaryLL: math.Inf(-1), err: fmt.Errorf("BurrXII-MLE-Optimierung fehlgeschlagen: %w: %v", ErrFitFailed, err)}
 			}
@@ -280,34 +286,36 @@ func (f BurrXIIFitter) Fit(data []float64) (ContinuousDistribution, error) {
 			}
 
 			bLL := math.Inf(-1)
-			for _, f := range []float64{3, 30, 1000} {
-				g2 := gamma + math.Log(f)
-				if g2 > 0.99*math.Log(burrMaxShape) {
-					break
-				}
-				ridge := optimize.Problem{
-					Func: func(w []float64) float64 {
-						val, _, _, _, ok := local.evaluate(g2, w[0])
-						if !ok {
-							return math.Inf(1)
-						}
-						return -val / pn
-					},
-					Grad: func(grad, w []float64) {
-						_, _, db, _, ok := local.evaluate(g2, w[0])
-						if !ok {
-							grad[0] = math.Inf(1)
-							return
-						}
-						grad[0] = -db / pn
-					},
-				}
-				res, rerr := optimize.Minimize(ridge, []float64{b}, settings, &optimize.LBFGS{})
-				if rerr != nil && !isBenignOptimizeErr(rerr) {
-					continue
-				}
-				if v2, _, _, _, ok := local.evaluate(g2, res.Location.X[0]); ok {
-					bLL = math.Max(bLL, v2)
+			if checkBoundary {
+				for _, f := range []float64{3, 30, 1000} {
+					g2 := gamma + math.Log(f)
+					if g2 > 0.99*math.Log(burrMaxShape) {
+						break
+					}
+					ridge := optimize.Problem{
+						Func: func(w []float64) float64 {
+							val, _, _, _, ok := local.evaluate(g2, w[0])
+							if !ok {
+								return math.Inf(1)
+							}
+							return -val / pn
+						},
+						Grad: func(grad, w []float64) {
+							_, _, db, _, ok := local.evaluate(g2, w[0])
+							if !ok {
+								grad[0] = math.Inf(1)
+								return
+							}
+							grad[0] = -db / pn
+						},
+					}
+					res, rerr := optimize.Minimize(ridge, []float64{b}, optSettings, &optimize.LBFGS{})
+					if rerr != nil && !isBenignOptimizeErr(rerr) {
+						continue
+					}
+					if v2, _, _, _, ok := local.evaluate(g2, res.Location.X[0]); ok {
+						bLL = math.Max(bLL, v2)
+					}
 				}
 			}
 			return burrCandidate{dist: dist, gamma: gamma, b: b, v: v, boundaryLL: bLL}
@@ -331,7 +339,7 @@ func (f BurrXIIFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		for i, s := range starts {
 			subStarts[i] = []float64{s[0], s[1] + meanLog - subMean}
 		}
-		subCands := runBurrStarts(subProf, subMean, subStarts)
+		subCands := runBurrStarts(subProf, subMean, subStarts, true, settings)
 		var bestSub *burrCandidate
 		subBoundary := math.Inf(-1)
 		for i := range subCands {
@@ -340,13 +348,16 @@ func (f BurrXIIFitter) Fit(data []float64) (ContinuousDistribution, error) {
 				bestSub = &subCands[i]
 			}
 		}
-		if bestSub != nil && subBoundary <= bestSub.v+1e-6*(1+math.Abs(bestSub.v)) {
-			cands = runBurrStarts(profile, meanLog, [][]float64{{bestSub.gamma, bestSub.b + subMean - meanLog}})
+		if bestSub != nil {
+			if subBoundary > bestSub.v+1e-6*(1+math.Abs(bestSub.v)) {
+				return nil, fmt.Errorf("BurrXII-Maximum liegt am Rand (Grenzform), inneres Optimum nur lokal: %w", ErrFitFailed)
+			}
+			cands = runBurrStarts(profile, meanLog, [][]float64{{bestSub.gamma, bestSub.b + subMean - meanLog}}, false, polishSettings)
 		}
 	}
 
 	if len(cands) == 0 {
-		cands = runBurrStarts(profile, meanLog, starts)
+		cands = runBurrStarts(profile, meanLog, starts, true, settings)
 	}
 
 	var best BurrXII

@@ -329,6 +329,12 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		FuncEvaluations:   20000,
 		GradEvaluations:   20000,
 	}
+	polishSettings := &optimize.Settings{
+		GradientThreshold: 1e-7,
+		MajorIterations:   skewNormalMaxIter,
+		FuncEvaluations:   20000,
+		GradEvaluations:   20000,
+	}
 	// Die Likelihood hat neben dem globalen Maximum stationäre Punkte (u. a. nahe
 	// α = 0, wo der Score für die Momentenstartwerte verschwinden kann); ein
 	// einzelner Lauf kann dort konvergieren. Deshalb mehrere Startwerte in α,
@@ -347,7 +353,7 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		err  error
 	}
 
-	runStarts := func(target []float64, startPoints [][]float64) []snCandidate {
+	runStarts := func(target []float64, startPoints [][]float64, checkEscape bool, optSettings *optimize.Settings) []snCandidate {
 		tNorm := 1 / float64(len(target))
 		return runParallel(startPoints, func(_ int, initial []float64) snCandidate {
 			prof := &skewNormalProfile{data: target}
@@ -374,7 +380,7 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 				},
 			}
 			minimize := func(init []float64) ([]float64, error) {
-				result, err := optimize.Minimize(prob, init, settings, &optimize.LBFGS{})
+				result, err := optimize.Minimize(prob, init, optSettings, &optimize.LBFGS{})
 				if err != nil && !isBenignOptimizeErr(err) {
 					return nil, fmt.Errorf("SkewNormal-MLE-Optimierung fehlgeschlagen: %w: %v", ErrFitFailed, err)
 				}
@@ -408,7 +414,7 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 							grad[0], grad[1] = -gXi*tNorm, -gTheta*tNorm
 						},
 					}
-					res, err := optimize.Minimize(pinned, []float64{v[0], v[1]}, settings, &optimize.LBFGS{})
+					res, err := optimize.Minimize(pinned, []float64{v[0], v[1]}, optSettings, &optimize.LBFGS{})
 					if err != nil && !isBenignOptimizeErr(err) {
 						continue
 					}
@@ -420,12 +426,14 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 			}
 
 			v, err := minimize(initial)
-			for round := 0; err == nil && round < 3; round++ {
-				next, improved := escape(v)
-				if !improved {
-					break
+			if checkEscape {
+				for round := 0; err == nil && round < 3; round++ {
+					next, improved := escape(v)
+					if !improved {
+						break
+					}
+					v, err = minimize(next)
 				}
-				v, err = minimize(next)
 			}
 			if err != nil {
 				return snCandidate{err: err}
@@ -438,8 +446,10 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 			if !ok || math.Max(math.Abs(gXi), math.Max(math.Abs(gTheta), math.Abs(gAlpha)))*tNorm > 1e-4 {
 				return snCandidate{err: fmt.Errorf("SkewNormal-MLE nicht konvergiert: %w", ErrFitFailed)}
 			}
-			if _, escapes := escape(v); escapes {
-				return snCandidate{err: fmt.Errorf("SkewNormal-MLE nur stationärer Punkt, kein Maximum: %w", ErrFitFailed)}
+			if checkEscape {
+				if _, escapes := escape(v); escapes {
+					return snCandidate{err: fmt.Errorf("SkewNormal-MLE nur stationärer Punkt, kein Maximum: %w", ErrFitFailed)}
+				}
 			}
 			return snCandidate{dist: dist, vec: v, ll: ll}
 		})
@@ -448,16 +458,15 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 	var cands []snCandidate
 	if len(zData) > subsampleThreshold {
 		sub := subsampleDeterministic(zData, subsampleThreshold)
-		subCands := runStarts(sub, starts)
+		subCands := runStarts(sub, starts, true, settings)
 		order := rankIndices(subCands,
 			func(c snCandidate) bool { return c.err == nil },
 			func(c snCandidate) float64 { return c.ll })
-		var fullStarts [][]float64
-		for i := 0; i < len(order) && len(fullStarts) < 2; i++ {
-			fullStarts = append(fullStarts, subCands[order[i]].vec)
-		}
-		if len(fullStarts) > 0 {
-			cands = runStarts(zData, fullStarts)
+		for i := 0; i < len(order) && i < 2; i++ {
+			cands = runStarts(zData, [][]float64{subCands[order[i]].vec}, false, polishSettings)
+			if cands[0].err == nil {
+				break
+			}
 		}
 	}
 
@@ -469,7 +478,7 @@ func (f SkewNormalFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		}
 	}
 	if !hasValid {
-		cands = runStarts(zData, starts)
+		cands = runStarts(zData, starts, true, settings)
 	}
 
 	var best SkewNormal

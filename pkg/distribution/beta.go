@@ -320,30 +320,42 @@ func betaAutoLogSums(data []float64, lo, hi float64) (sumLnA, sumLnB float64) {
 	L := hi - lo
 	invL := 1 / L
 
-	i := 0
-	for ; i+block <= len(data); i += block {
-		pa, pb := 1.0, 1.0
-		for _, v := range data[i : i+block] {
-			pa *= (v - lo) * invL
-			pb *= (hi - v) * invL
+	type pair struct{ a, b float64 }
+	res := parallelReduce(len(data), func(start, end int) pair {
+		var acc pair
+		i := start
+		for ; i+block <= end; i += block {
+			pa, pb := 1.0, 1.0
+			for _, v := range data[i : i+block] {
+				pa *= (v - lo) * invL
+				pb *= (hi - v) * invL
+			}
+			if pa > minProd && pb > minProd {
+				acc.a += math.Log(pa)
+				acc.b += math.Log(pb)
+				continue
+			}
+			for _, v := range data[i : i+block] {
+				acc.a += math.Log((v - lo) * invL)
+				acc.b += math.Log((hi - v) * invL)
+			}
 		}
-		if pa > minProd && pb > minProd {
-			sumLnA += math.Log(pa)
-			sumLnB += math.Log(pb)
-			continue
+		for _, v := range data[i:end] {
+			acc.a += math.Log((v - lo) * invL)
+			acc.b += math.Log((hi - v) * invL)
 		}
-		for _, v := range data[i : i+block] {
-			sumLnA += math.Log((v - lo) * invL)
-			sumLnB += math.Log((hi - v) * invL)
+		return acc
+	}, func(parts []pair) pair {
+		var tot pair
+		for _, p := range parts {
+			tot.a += p.a
+			tot.b += p.b
 		}
-	}
-	for _, v := range data[i:] {
-		sumLnA += math.Log((v - lo) * invL)
-		sumLnB += math.Log((hi - v) * invL)
-	}
+		return tot
+	})
 
 	lnL := float64(len(data)) * math.Log(L)
-	return sumLnA + lnL, sumLnB + lnL
+	return res.a + lnL, res.b + lnL
 }
 
 // betaAutoValue wertet nur die Negative-Log-Likelihood aus (ohne Ableitungen).
@@ -378,16 +390,68 @@ func betaAutoEval(x [4]float64, data []float64, dataMin, dataMax float64) (betaA
 
 	n := float64(len(data))
 	L := hi - lo
-	sumLnA, sumLnB := betaAutoLogSums(data, lo, hi)
-	var sumInvA, sumInvB, sumInvA2, sumInvB2 float64
-	for _, v := range data {
-		ia := 1 / (v - lo)
-		ib := 1 / (hi - v)
-		sumInvA += ia
-		sumInvB += ib
-		sumInvA2 += ia * ia
-		sumInvB2 += ib * ib
+	invL := 1 / L
+	const block = 8
+	const minProd = 1e-250
+
+	type evalSums struct {
+		lnA, lnB, invA, invB, invA2, invB2 float64
 	}
+	res := parallelReduce(len(data), func(start, end int) evalSums {
+		var acc evalSums
+		i := start
+		for ; i+block <= end; i += block {
+			pa, pb := 1.0, 1.0
+			for _, v := range data[i : i+block] {
+				a := v - lo
+				b := hi - v
+				pa *= a * invL
+				pb *= b * invL
+				ia := 1 / a
+				ib := 1 / b
+				acc.invA += ia
+				acc.invB += ib
+				acc.invA2 += ia * ia
+				acc.invB2 += ib * ib
+			}
+			if pa > minProd && pb > minProd {
+				acc.lnA += math.Log(pa)
+				acc.lnB += math.Log(pb)
+				continue
+			}
+			for _, v := range data[i : i+block] {
+				acc.lnA += math.Log((v - lo) * invL)
+				acc.lnB += math.Log((hi - v) * invL)
+			}
+		}
+		for _, v := range data[i:end] {
+			a := v - lo
+			b := hi - v
+			acc.lnA += math.Log(a * invL)
+			acc.lnB += math.Log(b * invL)
+			ia := 1 / a
+			ib := 1 / b
+			acc.invA += ia
+			acc.invB += ib
+			acc.invA2 += ia * ia
+			acc.invB2 += ib * ib
+		}
+		return acc
+	}, func(parts []evalSums) evalSums {
+		var tot evalSums
+		for _, p := range parts {
+			tot.lnA += p.lnA
+			tot.lnB += p.lnB
+			tot.invA += p.invA
+			tot.invB += p.invB
+			tot.invA2 += p.invA2
+			tot.invB2 += p.invB2
+		}
+		return tot
+	})
+	nLnL := n * math.Log(L)
+	sumLnA, sumLnB := res.lnA+nLnL, res.lnB+nLnL
+	sumInvA, sumInvB, sumInvA2, sumInvB2 := res.invA, res.invB, res.invA2, res.invB2
 	if !IsFinite(sumLnA + sumLnB + sumInvA + sumInvB + sumInvA2 + sumInvB2) {
 		return d, false
 	}
@@ -650,6 +714,17 @@ func newtonBetaAuto(data []float64, dataMin, dataMax float64, x [4]float64) ([4]
 		return x, errors.New("Beta-MLE-Optimierung fehlgeschlagen: ungültige Startwerte")
 	}
 
+	// stallCount zählt aufeinanderfolgende Iterationen, in denen die
+	// Zielfunktion sich nur noch im Rundungsbereich ändert. Ohne diesen
+	// Abbruch laufen numerisch feststeckende Läufe (z. B. wenn der
+	// Gradient eine von endlicher Genauigkeit dominierte Rauschschwelle
+	// erreicht, die über stallGradOK liegt) bis maxIter und verschwenden
+	// O(n)-Auswertungen. Nach stallLimit Iterationen wird abgebrochen;
+	// liegt der Gradient dabei unter stallGradLoose, wird der Punkt wie
+	// im Auswertungspfad oben als konvergiert akzeptiert.
+	const stallLimit = 12
+	stallCount := 0
+
 	for range maxIter {
 		active := betaAutoActive(cur.g, x, dataMin, dataMax)
 		gnorm := betaAutoFreeGradNorm(cur.g, active, n)
@@ -734,6 +809,17 @@ func newtonBetaAuto(data []float64, dataMin, dataMax float64, x [4]float64) ([4]
 		if fOld-cur.f <= 1e-15*math.Max(1, math.Abs(cur.f)) && gnorm <= stallGradOK {
 			return x, nil
 		}
+		if fOld-cur.f <= 1e-14*math.Max(1, math.Abs(cur.f)) {
+			stallCount++
+		} else {
+			stallCount = 0
+		}
+		if stallCount >= stallLimit {
+			if gnorm <= stallGradLoose {
+				return x, nil
+			}
+			return x, errors.New("Beta-MLE-Optimierung fehlgeschlagen: keine Verbesserung")
+		}
 	}
 
 	return x, errors.New("Beta-MLE nicht konvergiert: maximale Iterationen erreicht")
@@ -785,6 +871,34 @@ func fitBetaAutoBounds(data []float64) (ContinuousDistribution, error) {
 	}
 
 	x0 := [4]float64{alpha0, beta0, startMin, startMax}
+	if len(data) > subsampleThreshold {
+		sub := subsampleDeterministic(data, subsampleThreshold)
+		subMin, subMax := sub[0], sub[0]
+		for _, v := range sub {
+			if v < subMin {
+				subMin = v
+			}
+			if v > subMax {
+				subMax = v
+			}
+		}
+		subRange := subMax - subMin
+		if subRange > 0 && IsFinite(subRange) {
+			subStart := [4]float64{alpha0, beta0, subMin - 0.01*subRange, subMax + 0.01*subRange}
+			if xSub, subErr := newtonBetaAuto(sub, subMin, subMax, subStart); subErr == nil {
+				// Grenzen für den gesamten Datensatz strikt zulässig halten.
+				if xSub[2] >= dataMin {
+					xSub[2] = dataMin - 0.001*dataRange
+				}
+				if xSub[3] <= dataMax {
+					xSub[3] = dataMax + 0.001*dataRange
+				}
+				x0 = xSub
+			} else if errors.Is(subErr, errBetaDegenerate) {
+				return nil, subErr
+			}
+		}
+	}
 	x, err := newtonBetaAuto(data, dataMin, dataMax, x0)
 	if err != nil {
 		return nil, err

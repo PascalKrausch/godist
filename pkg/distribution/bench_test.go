@@ -7,7 +7,7 @@ import (
 )
 
 // benchSizes sind die Stichprobengrößen für alle Benchmarks; evaluation/bench.py nutzt dieselben.
-var benchSizes = []int{100, 10_000, 1_000_000}
+var benchSizes = []int{100, 10_000, 100_000, 1_000_000}
 
 // benchFitters enthält dieselben Verteilungen wie evaluation/compare.py, zusätzlich LogLogistic.
 var benchFitters = []Fitter{
@@ -48,14 +48,18 @@ var benchProfiles = []benchProfile{
 	{name: "normal"},
 	{name: "smallscale"},
 	{name: "heavy"},
+	{name: "posnormal"},
+	{name: "shiftednormal"},
 }
 
 // benchDataProfile erzeugt deterministische Testdaten aus SplitMix64 (Seed 42) für
 // verschiedene Verteilungsstrukturen:
-//   - "exp":        Exp(1), rechtsschief, positiv
-//   - "normal":     N(0, 1), symmetrisch, mit Negativwerten (Box-Muller)
-//   - "smallscale": N(1, 0.002), positiv, kleine Skala (analog zu realen Messdaten wie density)
-//   - "heavy":      Pareto(1, 1.5), positiv, schwere Ränder (unendliche Varianz)
+//   - "exp":           Exp(1), rechtsschief, positiv
+//   - "normal":        N(0, 1), symmetrisch, mit Negativwerten (Box-Muller)
+//   - "smallscale":    N(1, 0.002), positiv, kleine Skala (analog zu realen Messdaten wie density)
+//   - "heavy":         Pareto(1, 1.5), positiv, schwere Ränder (unendliche Varianz)
+//   - "posnormal":     N(6, 1), positiv, normale Streuung
+//   - "shiftednormal": N(100, 1), positiv, hohe Lage bei σ=1 (kleiner Variationskoeffizient)
 func benchDataProfile(profile string, n int) []float64 {
 	const (
 		seed        uint64 = 42
@@ -77,24 +81,26 @@ func benchDataProfile(profile string, n int) []float64 {
 		for i := range data {
 			data[i] = -math.Log(nextU(&state))
 		}
-	case "normal", "smallscale":
+	case "normal", "smallscale", "posnormal", "shiftednormal":
+		scale := 1.0
+		shift := 0.0
+		switch profile {
+		case "smallscale":
+			shift, scale = 1.0, 0.002
+		case "posnormal":
+			shift, scale = 6.0, 1.0
+		case "shiftednormal":
+			shift, scale = 100.0, 1.0
+		}
 		for i := 0; i < n; {
 			u1 := nextU(&state)
 			u2 := nextU(&state)
 			r := math.Sqrt(-2 * math.Log(u1))
 			theta := 2 * math.Pi * u2
-			z0 := r * math.Cos(theta)
-			if profile == "smallscale" {
-				z0 = 1.0 + 0.002*z0
-			}
-			data[i] = z0
+			data[i] = shift + scale*(r*math.Cos(theta))
 			i++
 			if i < n {
-				z1 := r * math.Sin(theta)
-				if profile == "smallscale" {
-					z1 = 1.0 + 0.002*z1
-				}
-				data[i] = z1
+				data[i] = shift + scale*(r*math.Sin(theta))
 				i++
 			}
 		}
@@ -173,11 +179,17 @@ func BenchmarkSelectAllModels(b *testing.B) {
 			data := benchDataProfile(p.name, n)
 			b.Run(fmt.Sprintf("%s/n=%d", p.name, n), func(b *testing.B) {
 				b.ReportAllocs()
+				var okCount, failCount int
 				for i := 0; i < b.N; i++ {
-					if _, _, err := SelectAllModels(data); err != nil {
+					results, failures, err := SelectAllModels(data)
+					if err != nil {
 						b.Fatal(err)
 					}
+					okCount = len(results)
+					failCount = len(failures)
 				}
+				b.ReportMetric(float64(okCount), "fits_ok")
+				b.ReportMetric(float64(failCount), "fits_fail")
 			})
 		}
 	}

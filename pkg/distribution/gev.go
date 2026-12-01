@@ -346,6 +346,12 @@ func (f GEVFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		FuncEvaluations:   5000,
 		GradEvaluations:   5000,
 	}
+	polishSettings := &optimize.Settings{
+		GradientThreshold: 1e-7,
+		MajorIterations:   gevMaxIter,
+		FuncEvaluations:   5000,
+		GradEvaluations:   5000,
+	}
 
 	type gevStart struct {
 		mu, sigma, xi float64
@@ -366,7 +372,7 @@ func (f GEVFitter) Fit(data []float64) (ContinuousDistribution, error) {
 		return sigma
 	}
 
-	runStarts := func(target []float64, starts []gevStart) []gevCandidate {
+	runStarts := func(target []float64, starts []gevStart, optSettings *optimize.Settings) []gevCandidate {
 		tNorm := 1 / float64(len(target))
 		return runParallel(starts, func(_ int, s gevStart) gevCandidate {
 			prof := &gevProfile{data: target}
@@ -390,7 +396,7 @@ func (f GEVFitter) Fit(data []float64) (ContinuousDistribution, error) {
 						grad[0], grad[1] = -gMu*tNorm, -gTheta*tNorm
 					},
 				}
-				res, err = optimize.Minimize(pinnedProb, []float64{s.mu, math.Log(s.sigma)}, settings, &optimize.LBFGS{})
+				res, err = optimize.Minimize(pinnedProb, []float64{s.mu, math.Log(s.sigma)}, optSettings, &optimize.LBFGS{})
 			} else {
 				prob := optimize.Problem{
 					Func: func(v []float64) float64 {
@@ -418,7 +424,7 @@ func (f GEVFitter) Fit(data []float64) (ContinuousDistribution, error) {
 						grad[2] = -gXi * tNorm
 					},
 				}
-				res, err = optimize.Minimize(prob, []float64{s.mu, math.Log(s.sigma), s.xi}, settings, &optimize.LBFGS{})
+				res, err = optimize.Minimize(prob, []float64{s.mu, math.Log(s.sigma), s.xi}, optSettings, &optimize.LBFGS{})
 			}
 			if err != nil && !isBenignOptimizeErr(err) {
 				return gevCandidate{}
@@ -466,21 +472,20 @@ func (f GEVFitter) Fit(data []float64) (ContinuousDistribution, error) {
 			subLo = math.Min(subLo, x)
 			subHi = math.Max(subHi, x)
 		}
-		subCands := runStarts(sub, buildAllStarts(subLo, subHi))
+		subCands := runStarts(sub, buildAllStarts(subLo, subHi), settings)
 
 		order := rankIndices(subCands,
 			func(c gevCandidate) bool { return c.ok },
 			func(c gevCandidate) float64 { return c.ll })
 
-		var fullStarts []gevStart
-		for i := 0; i < len(order) && len(fullStarts) < 2; i++ {
+		for i := 0; i < len(order) && i < 2; i++ {
 			c := subCands[order[i]]
 			pinned := c.dist.Xi == gevXiMin || c.dist.Xi == gevXiMax
 			sig := ensureSupport(c.dist.Mu, c.dist.Sigma, c.dist.Xi, lo, hi)
-			fullStarts = append(fullStarts, gevStart{mu: c.dist.Mu, sigma: sig, xi: c.dist.Xi, pinned: pinned})
-		}
-		if len(fullStarts) > 0 {
-			cands = runStarts(cleaned, fullStarts)
+			cands = runStarts(cleaned, []gevStart{{mu: c.dist.Mu, sigma: sig, xi: c.dist.Xi, pinned: pinned}}, polishSettings)
+			if cands[0].ok {
+				break
+			}
 		}
 	}
 
@@ -494,7 +499,7 @@ func (f GEVFitter) Fit(data []float64) (ContinuousDistribution, error) {
 	if !hasValid {
 		// Bei <= subsampleThreshold oder falls das Subsample keinen Treffer fand,
 		// alle Startpunkte parallel auf den vollen Daten ausführen.
-		cands = runStarts(cleaned, buildAllStarts(lo, hi))
+		cands = runStarts(cleaned, buildAllStarts(lo, hi), settings)
 	}
 
 	var best GEV

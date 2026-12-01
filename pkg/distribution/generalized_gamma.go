@@ -212,6 +212,18 @@ func (f GeneralizedGammaFitter) Fit(data []float64) (ContinuousDistribution, err
 	}
 	var best GeneralizedGamma
 	var ok bool
+	exploreSettings := &optimize.Settings{
+		GradientThreshold: 1e-10,
+		MajorIterations:   1000,
+		FuncEvaluations:   10000,
+		GradEvaluations:   10000,
+	}
+	polishSettings := &optimize.Settings{
+		GradientThreshold: 1e-7,
+		MajorIterations:   1000,
+		FuncEvaluations:   10000,
+		GradEvaluations:   10000,
+	}
 	if len(cleaned) > subsampleThreshold {
 		subZ := subsampleDeterministic(profile.z, subsampleThreshold)
 		subZMin, subZMax := subZ[0], subZ[0]
@@ -224,28 +236,28 @@ func (f GeneralizedGammaFitter) Fit(data []float64) (ContinuousDistribution, err
 			}
 		}
 		subProf := ggProfile{z: subZ, n: float64(len(subZ)), meanLog: meanLog, zMin: subZMin, zMax: subZMax}
-		subCands := runGGStarts(&subProf, starts)
+		subCands := runGGStarts(&subProf, starts, exploreSettings)
 		order := rankIndices(subCands,
 			func(c ggCandidate) bool { return c.ok && !math.IsNaN(c.phi) },
 			func(c ggCandidate) float64 { return c.phi })
-		var topStarts []ggStart
-		for i := 0; i < len(order) && len(topStarts) < 2; i++ {
+		for i := 0; i < len(order) && i < 2; i++ {
 			d := subCands[order[i]].dist
-			topStarts = append(topStarts, ggStart{
+			s := ggStart{
 				sign:  math.Copysign(1, d.Power),
 				alpha: math.Log(d.Shape),
 				gamma: math.Log(math.Abs(d.Power)),
-			})
-		}
-		if len(topStarts) > 0 {
-			best, ok = selectGGFit(runGGStarts(&profile, topStarts), cleaned)
+			}
+			best, ok = selectGGFit(runGGStarts(&profile, []ggStart{s}, polishSettings), cleaned)
+			if ok {
+				break
+			}
 		}
 	}
 	if !ok {
-		best, ok = selectGGFit(runGGStarts(&profile, starts), cleaned)
+		best, ok = selectGGFit(runGGStarts(&profile, starts, exploreSettings), cleaned)
 	}
 	if !ok {
-		best, ok = selectGGFit(runGGStarts(&profile, []ggStart{{sign: 1}, {sign: -1}}), cleaned)
+		best, ok = selectGGFit(runGGStarts(&profile, []ggStart{{sign: 1}, {sign: -1}}, exploreSettings), cleaned)
 	}
 	if !ok {
 		return nil, fmt.Errorf("GeneralizedGamma-MLE-Optimierung fehlgeschlagen: %w", ErrFitFailed)
@@ -359,10 +371,10 @@ type ggCandidate struct {
 // runGGStarts führt die Läufe nebenläufig aus. Jeder Lauf erhält eine eigene Kopie
 // des Profils, weil der Auswertungscache nicht synchronisiert ist. Die Ergebnisse
 // stehen in Startreihenfolge, damit die Auswahl deterministisch bleibt.
-func runGGStarts(profile *ggProfile, starts []ggStart) []ggCandidate {
+func runGGStarts(profile *ggProfile, starts []ggStart, optSettings *optimize.Settings) []ggCandidate {
 	return runParallel(starts, func(_ int, s ggStart) ggCandidate {
 		local := *profile
-		dist, phi, ok := local.optimize(s.sign, s.alpha, s.gamma)
+		dist, phi, ok := local.optimize(s.sign, s.alpha, s.gamma, optSettings)
 		return ggCandidate{dist: dist, phi: phi, ok: ok}
 	})
 }
@@ -393,7 +405,7 @@ func selectGGFit(cands []ggCandidate, data []float64) (GeneralizedGamma, bool) {
 
 // optimize führt einen L-BFGS-Lauf für das vorgegebene Vorzeichen von d aus
 // und rekonstruiert bei Erfolg das GeneralizedGamma-Modell.
-func (p *ggProfile) optimize(sign, alpha0, gamma0 float64) (GeneralizedGamma, float64, bool) {
+func (p *ggProfile) optimize(sign, alpha0, gamma0 float64, settings *optimize.Settings) (GeneralizedGamma, float64, bool) {
 	problem := optimize.Problem{
 		Func: func(x []float64) float64 {
 			if math.Abs(x[0]) > math.Log(ggMaxParam) || math.Abs(x[1]) > math.Log(ggMaxParam) {
@@ -417,12 +429,6 @@ func (p *ggProfile) optimize(sign, alpha0, gamma0 float64) (GeneralizedGamma, fl
 		},
 	}
 
-	settings := &optimize.Settings{
-		GradientThreshold: 1e-10,
-		MajorIterations:   1000,
-		FuncEvaluations:   10000,
-		GradEvaluations:   10000,
-	}
 	result, err := optimize.Minimize(problem, []float64{alpha0, gamma0}, settings, &optimize.LBFGS{})
 	if err != nil && !isBenignOptimizeErr(err) {
 		return GeneralizedGamma{}, 0, false
