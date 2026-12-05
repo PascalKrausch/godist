@@ -31,9 +31,9 @@ Der numerische Kern und die grundlegende Anwendungsarchitektur sind weitgehend i
 - **Performanceanalyse:** Laufzeitmessungen sowohl für die Gesamtanalyse als auch für einzelne Modellanpassungen.
 - **Bootstrap:** Parametrische und nichtparametrische Verfahren zur Untersuchung der Parameterunsicherheit und Berechnung von Konfidenzintervallen.
 
-Bei typischen Datensatzgrößen von 1.000 bis 10.000 Beobachtungen liegt die Laufzeit der Modellanpassung ohne Bootstrap in der Regel im Millisekundenbereich. Die tatsächliche Laufzeit hängt von Datengröße, Modellauswahl und Optimierungsverfahren ab.
+Bei typischen Datensatzgrößen von 1.000 bis 10.000 Beobachtungen reicht die Parameterschätzung einzelner Verteilungen von Mikrosekunden (geschlossene Formen wie Exponential oder Normal) bis zu Hunderten von Millisekunden (L-BFGS-Fitter wie SkewNormal, GEV oder BurrXII); der Gesamtlauf über alle Kandidaten braucht bei n = 10.000 etwa 0,1–0,2 s (Apple M3). Die tatsächliche Laufzeit hängt deutlich von Datengröße, Dateneigenschaften (Verteilung, Skalierung, Träger), Modellauswahl und Optimierungsverfahren ab — die L-BFGS-Fitter (SkewNormal, GEV, BurrXII, GeneralizedGamma) dominieren die Gesamtlaufzeit.
 
-Bei 1.000 Bootstrap-Replikationen kann sich die zusätzliche Auswertungszeit je nach Modell und Stichprobenumfang auf etwa 1–3 Sekunden erhöhen.
+Bootstrap-Verfahren sind entsprechend teurer: Jede Replicate ist ein vollständiger Fit. Bei `B = 1000` über alle Modelle ist realistisch mit einem zweistelligen Sekundenbereich zu rechnen; `-bootstrap-model=best` oder `-include` begrenzen den Aufwand.
 
 ---
 

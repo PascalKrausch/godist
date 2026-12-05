@@ -1,6 +1,6 @@
 # JSON-Ausgabe
 
-JSON wird im aktuellen Prototyp nur mit `-all -format=json` ausgegeben. Der nächste Schritt ist, das JSON-Format als stabile Schnittstelle zu definieren und zu testen. Es soll mindestens Eingabemetadaten, Stichprobengröße, Auswahlkriterium, erfolgreiche Modelle, benannte Parameter, Metriken und fehlgeschlagene Fits enthalten.
+JSON wird mit `-format=json` ausgegeben. Mit `-all` enthält `models` alle erfolgreichen Kandidaten, ohne `-all` nur das AIC-beste Modell (`candidates` und `failures` beschreiben weiterhin den gesamten Kandidatensatz). Der nächste Schritt ist, das JSON-Format als stabile Schnittstelle zu definieren und zu testen. Es soll mindestens Eingabemetadaten, Stichprobengröße, Auswahlkriterium, erfolgreiche Modelle, benannte Parameter, Metriken und fehlgeschlagene Fits enthalten.
 
 Aufruf:
 

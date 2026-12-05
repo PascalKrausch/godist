@@ -179,3 +179,49 @@ func TestSelectAllModelsZeroInflatedPolicyOnlyRanksZIModels(t *testing.T) {
 		}
 	}
 }
+
+func TestZeroInflatedParamsNamesAndPDF(t *testing.T) {
+	z := ZeroInflated{Base: Gamma{Alpha: 2, Beta: 1.5}, PZero: 0.3}
+
+	params := z.Params()
+	names := z.ParamNames()
+	if len(params) != len(names) {
+		t.Fatalf("len(Params) = %d, len(ParamNames) = %d", len(params), len(names))
+	}
+	if names[len(names)-1] != "p_zero" {
+		t.Errorf("last ParamName = %q, want p_zero", names[len(names)-1])
+	}
+	if params[len(params)-1] != 0.3 {
+		t.Errorf("last Param = %v, want 0.3", params[len(params)-1])
+	}
+	if len(params) != 3 {
+		t.Errorf("len(Params) = %d, want 3 (alpha, beta, p_zero)", len(params))
+	}
+
+	if got, want := z.PDF(1.5), math.Exp(z.LogPDF(1.5)); got != want {
+		t.Errorf("PDF(1.5) = %v, want %v", got, want)
+	}
+}
+
+func TestZeroInflatedInvalidInputs(t *testing.T) {
+	valid := ZeroInflated{Base: Exponential{Lambda: 1}, PZero: 0.4}
+	for _, p := range []float64{math.NaN(), -0.1, 1.1} {
+		if got := valid.Quantile(p); !math.IsNaN(got) {
+			t.Errorf("Quantile(%v) = %v, want NaN", p, got)
+		}
+	}
+
+	invalid := ZeroInflated{PZero: 0.4} // Base == nil
+	if got := invalid.Quantile(0.5); !math.IsNaN(got) {
+		t.Errorf("Quantile on invalid dist = %v, want NaN", got)
+	}
+	if got := invalid.CDF(1); got != 0 {
+		t.Errorf("CDF on invalid dist = %v, want 0", got)
+	}
+	if got := invalid.LogPDF(1); !math.IsInf(got, -1) {
+		t.Errorf("LogPDF on invalid dist = %v, want -Inf", got)
+	}
+	if got := invalid.PDF(1); got != 0 {
+		t.Errorf("PDF on invalid dist = %v, want 0", got)
+	}
+}

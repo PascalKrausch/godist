@@ -5,6 +5,10 @@ evaluation/__pycache__/
 /escape.txt
 /mem.out
 
+examples/wind/*
+!examples/wind/download.py
+!examples/wind/main.go
+!examples/wind/README.md
 
 
 

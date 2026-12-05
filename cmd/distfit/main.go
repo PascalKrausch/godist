@@ -53,7 +53,7 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	fileFlag := fs.String("file", "", "Pfad zur Datei (.csv, .json, .txt)")
 	column := fs.String("column", "", "CSV: Spaltenname oder 0-basierter Index (ohne Angabe: einzige numerische Spalte)")
 	allModels := fs.Bool("all", false, "Alle Modelle vergleichen statt nur das beste anzuzeigen")
-	format := fs.String("format", "text", "Ausgabeformat: text, json oder plot (json und plot erfordern -all)")
+	format := fs.String("format", "text", "Ausgabeformat: text, json oder plot (ohne -all nur das AIC-beste Modell)")
 	decimal := fs.String("decimal", ".", "Dezimaltrennzeichen: . oder ,")
 	zeroInflated := fs.Bool("zero-inflated", false, "Nullwerte als Zero-Inflated-Modell (Punktmasse bei 0) modellieren; nur ZI-Kandidaten werden verglichen (Standard: Nullwerte lassen Kandidaten mit Träger (0, ∞) scheitern)")
 	distName := fs.String("distribution", "", "Genau eine Verteilung fitten, ohne Vergleich (z. B. weibull)")
@@ -82,7 +82,7 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 
 	filePath, err := resolveFilePath(*fileFlag, positional, allowPositional)
 	if err == nil {
-		err = validateFlags(filePath, *column, *format, *decimal, *allModels)
+		err = validateFlags(filePath, *column, *format, *decimal)
 	}
 	bootMethod, bootErr := distribution.ParseBootstrapMethod(*bootstrapMethod)
 	if err == nil {
@@ -173,7 +173,7 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	if *allModels {
 		return runAll(stdout, stderr, ds, filePath, *format, fitters, bootCfg, *bootstrapModel, dipReport, silvermanReport, silvermanResult)
 	}
-	return runBest(stdout, stderr, ds, fitters, bootCfg, dipReport, silvermanReport)
+	return runBest(stdout, stderr, ds, filePath, *format, fitters, bootCfg, dipReport, silvermanReport, silvermanResult)
 }
 
 // selectFitters übersetzt die Auswahl-Flags in Kandidaten. -distribution ist ein Sonderfall
@@ -281,7 +281,7 @@ func resolveFilePath(flagValue string, positional []string, allowPositional bool
 }
 
 // validateFlags prüft Flag-Kombinationen, bevor Daten gelesen werden.
-func validateFlags(filePath, column, format, decimal string, allModels bool) error {
+func validateFlags(filePath, column, format, decimal string) error {
 	if filePath == "" {
 		return errors.New("bitte eine Datei angeben: -file=daten.csv oder distfit fit daten.csv")
 	}
@@ -294,11 +294,7 @@ func validateFlags(filePath, column, format, decimal string, allModels bool) err
 		return errors.New("-column wird nur für CSV-Dateien unterstützt")
 	}
 	switch format {
-	case "text":
-	case "json", "plot":
-		if !allModels {
-			return fmt.Errorf("-format=%s erfordert -all", format)
-		}
+	case "text", "json", "plot":
 	default:
 		return fmt.Errorf("ungültiges -format %q (erlaubt: text, json, plot)", format)
 	}
@@ -487,9 +483,11 @@ func runPlot(stderr io.Writer, values []float64, results []distribution.FitResul
 	return exitOK
 }
 
-// runBest gibt nur das beste Modell aus.
-func runBest(stdout, stderr io.Writer, ds cli.Dataset, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, dip *cli.DipReport, silverman *cli.SilvermanReport) int {
-	results, _, err := distribution.SelectAllModelsFromFitters(ds.Values, fitters)
+// runBest gibt nur das AIC-beste Modell aus. Mit -format=json erscheint es als
+// einziger Eintrag im JSON-Bericht, mit -format=plot als einziges Dashboard-Modell.
+func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
+	start := time.Now()
+	results, failures, err := distribution.SelectAllModelsFromFitters(ds.Values, fitters)
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler: Fitting fehlgeschlagen: %v\n", err)
 		return exitFailure
@@ -506,6 +504,26 @@ func runBest(stdout, stderr io.Writer, ds cli.Dataset, fitters []distribution.Fi
 	}
 	applyBootstrap(results, fitters, ds.Values, bootCfg, "best", stderr)
 	result := results[best]
+	totalDuration := time.Since(start)
+
+	if format == "plot" {
+		return runPlot(stderr, ds.Values, []distribution.FitResult{result}, totalDuration, silvermanResult)
+	}
+
+	if format == "json" {
+		desc := stats.Describe(ds.Values)
+		report := cli.BuildFitReport([]distribution.FitResult{result}, failures, filePath, ds.Column, desc, len(ds.Discarded))
+		report.Candidates = len(results) + len(failures)
+		report.Dip = dip
+		report.Silverman = silverman
+		report.TotalDurationMs = float64(totalDuration) / float64(time.Millisecond)
+		if err := cli.WriteJSONReport(stdout, report); err != nil {
+			fmt.Fprintf(stderr, "Fehler: JSON-Ausgabe fehlgeschlagen: %v\n", err)
+			return exitFailure
+		}
+		return exitOK
+	}
+
 	cli.WriteSummary(stdout, result.Dist, result.Metrics, ds.Column, stats.Describe(ds.Values), len(ds.Discarded), result.Bootstrap, dip, silverman)
 	return exitOK
 }

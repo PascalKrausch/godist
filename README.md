@@ -93,7 +93,7 @@ Optional (`-dip`) wird zusätzlich Hartigans Dip-Test auf die Eingabestichprobe 
 
 ## Tests
 
-Die Testsuite besteht derzeit aus ca. 25 Testdateien und mehr als 100 Einzeltests.
+Die Testsuite besteht derzeit aus 40 Testdateien und über 200 Einzeltests (`go test ./...`).
 Es folgt ein kurzer Überblick über den Testumfang:
 
 ### Datenvalidierung
@@ -124,9 +124,22 @@ Es folgt ein kurzer Überblick über den Testumfang:
 
 ### Performancetests
 
-- Benchmarks für alle Verteilungen für 100, 10000 und 1000000 synthetische Daten
-- Benchmarks für den Gesamtlauf (skaliert ungefähr linear ca. 25ms für n=10000 und 2-3 s für n=1000000)
-- Benchmarks für parallelen und sequenziellen Lauf (Parallelität reduziert die Laufzeit um Faktor 4 auf Apple M3, 8 CPU-Kerne)
+- `BenchmarkFit` und `BenchmarkFitProfiles` messen die Parameterschätzung je Verteilung für 100, 10.000, 100.000 und 1.000.000 synthetische Werte. `BenchmarkFit` nutzt exponentielle Daten, `BenchmarkFitProfiles` fünf weitere Datenprofile (normal, klein- und großskaliert-normal, schwere Ränder), weil die Laufzeit der rechenintensiveren Fitter deutlich von den Dateneigenschaften abhängt.
+- `BenchmarkSelectAllModels` misst den Gesamtlauf (Fit plus Gütemetriken aller Kandidaten) über dieselben Profile und Größen. Auf Apple M3 (8 Kerne) liegt er bei n = 10.000 zwischen ca. 80 ms (normal) und 160 ms (verschobene Normalverteilung), bei n = 1.000.000 zwischen ca. 1,4 s und 4,8 s; die exponentiellen Daten sind dabei der langsamste Fall.
+- `BenchmarkCrossover` vergleicht sequenziellen und parallelen Lauf der Kandidaten. Die Parallelisierung bringt je nach Stichprobengröße etwa den Faktor 1,5–2 (Apple M3); der Flaschenhals sind die rechenintensiven L-BFGS-Fitter (SkewNormal, GEV, BurrXII, GeneralizedGamma), nicht die Parallelisierung selbst.
+
+### Testabdeckung
+
+`go test ./... -cover` liefert eine Statement-Coverage von rund 89 % über alle Pakete. Die Verteilungskernmodelle in `pkg/distribution` liegen bei ca. 90 %, `internal/stats` und `internal/plot` bei über 95 %. Die verbleibenden Lücken sitzen vor allem in Optimierer-Interna (`beta.go`), vereinzelten CLI-Eingabehelfern (`internal/cli/input.go`) und dem Browser-Start (`OpenBrowser`), der bewusst nicht automatisch getestet wird, weil er das System beeinflusst.
+
+| Paket | Coverage |
+|---|---|
+| `pkg/distribution` | ~90 % |
+| `internal/cli` | ~92 % |
+| `internal/plot` | ~95 % |
+| `internal/plotserver` | ~88 % |
+| `internal/stats` | 100 % |
+| `cmd/distfit` | ~86 % |
 
 ## Weitere Schritte
 

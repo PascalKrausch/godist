@@ -174,6 +174,24 @@ func sampleSkewNormal(rng *rand.Rand, xi, omega, alpha float64, n int) []float64
 	return out
 }
 
+// sampleZeroInflatedGamma mischt eine Punktmasse p0 bei 0 mit Gamma(α, θ)
+// für die positiven Werte (Skala θ wie in sampleGammaInt).
+func sampleZeroInflatedGamma(rng *rand.Rand, p0 float64, alpha int, theta float64, n int) []float64 {
+	out := make([]float64, n)
+	for i := range out {
+		if rng.Float64() < p0 {
+			out[i] = 0
+		} else {
+			sum := 0.0
+			for j := 0; j < alpha; j++ {
+				sum += -math.Log(1-rng.Float64()) * theta
+			}
+			out[i] = sum
+		}
+	}
+	return out
+}
+
 func sampleBeta(rng *rand.Rand, alpha, betaParam float64, n int) []float64 {
 	out := make([]float64, n)
 
@@ -219,7 +237,6 @@ func assertRelative(t *testing.T, label string, got, want, tol float64) {
 // Parametern korrekt geschätzt.
 func TestFittersRecoverKnownParameters(t *testing.T) {
 	rng := newTestRNG()
-	const tol = 0.05
 
 	t.Run("Exponential", func(t *testing.T) {
 		data := sampleExponential(rng, 0.5, sampleSize)
@@ -227,7 +244,7 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertRelative(t, "Lambda", dist.(Exponential).Lambda, 0.5, tol)
+		assertRelative(t, "Lambda", dist.(Exponential).Lambda, 0.5, 0.04)
 	})
 
 	t.Run("Normal", func(t *testing.T) {
@@ -237,8 +254,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := dist.(Normal)
-		assertRelative(t, "Mu", n.Mu, 10, tol)
-		assertRelative(t, "Sigma", n.Sigma, 2, tol)
+		assertRelative(t, "Mu", n.Mu, 10, 0.01)
+		assertRelative(t, "Sigma", n.Sigma, 2, 0.02)
 	})
 
 	t.Run("LogNormal", func(t *testing.T) {
@@ -248,8 +265,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		l := dist.(LogNormal)
-		assertRelative(t, "Mu", l.Mu, 0.5, tol)
-		assertRelative(t, "Sigma", l.Sigma, 0.4, tol)
+		assertRelative(t, "Mu", l.Mu, 0.5, 0.02)
+		assertRelative(t, "Sigma", l.Sigma, 0.4, 0.02)
 	})
 
 	t.Run("Gamma", func(t *testing.T) {
@@ -259,8 +276,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		g := dist.(Gamma)
-		assertRelative(t, "Alpha", g.Alpha, 2, 0.08)
-		assertRelative(t, "Beta", g.Beta, 3, 0.08)
+		assertRelative(t, "Alpha", g.Alpha, 2, 0.07)
+		assertRelative(t, "Beta", g.Beta, 3, 0.07)
 	})
 
 	t.Run("Weibull", func(t *testing.T) {
@@ -270,8 +287,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := dist.(Weibull)
-		assertRelative(t, "Shape", w.Shape, 1.5, 0.08)
-		assertRelative(t, "Scale", w.Scale, 3, 0.08)
+		assertRelative(t, "Shape", w.Shape, 1.5, 0.05)
+		assertRelative(t, "Scale", w.Scale, 3, 0.05)
 	})
 
 	t.Run("Gumbel", func(t *testing.T) {
@@ -281,8 +298,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		g := dist.(Gumbel)
-		assertRelative(t, "Mu", g.Mu, 10, tol)
-		assertRelative(t, "Beta", g.Beta, 2, tol)
+		assertRelative(t, "Mu", g.Mu, 10, 0.03)
+		assertRelative(t, "Beta", g.Beta, 2, 0.03)
 	})
 
 	t.Run("Beta", func(t *testing.T) {
@@ -292,8 +309,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := dist.(Beta)
-		assertRelative(t, "Alpha", b.Alpha, 2, 0.1)
-		assertRelative(t, "Beta", b.Beta, 3, 0.1)
+		assertRelative(t, "Alpha", b.Alpha, 2, 0.06)
+		assertRelative(t, "Beta", b.Beta, 3, 0.06)
 	})
 
 	t.Run("Laplace", func(t *testing.T) {
@@ -303,8 +320,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		l := dist.(Laplace)
-		assertRelative(t, "Mu", l.Mu, 3, tol)
-		assertRelative(t, "Scale", l.Scale, 2, tol)
+		assertRelative(t, "Mu", l.Mu, 3, 0.03)
+		assertRelative(t, "Scale", l.Scale, 2, 0.03)
 	})
 
 	t.Run("Logistic", func(t *testing.T) {
@@ -314,8 +331,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		l := dist.(Logistic)
-		assertRelative(t, "Mu", l.Mu, 3, tol)
-		assertRelative(t, "Scale", l.Scale, 2, tol)
+		assertRelative(t, "Mu", l.Mu, 3, 0.03)
+		assertRelative(t, "Scale", l.Scale, 2, 0.03)
 	})
 
 	t.Run("LogLogistic", func(t *testing.T) {
@@ -325,8 +342,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		ll := dist.(LogLogistic)
-		assertRelative(t, "Scale", ll.Scale, 2, tol)
-		assertRelative(t, "Shape", ll.Shape, 3, tol)
+		assertRelative(t, "Scale", ll.Scale, 2, 0.03)
+		assertRelative(t, "Shape", ll.Shape, 3, 0.03)
 	})
 
 	t.Run("Rayleigh", func(t *testing.T) {
@@ -335,7 +352,7 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertRelative(t, "Scale", dist.(Rayleigh).Scale, 2, tol)
+		assertRelative(t, "Scale", dist.(Rayleigh).Scale, 2, 0.02)
 	})
 
 	t.Run("Pareto", func(t *testing.T) {
@@ -345,8 +362,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := dist.(Pareto)
-		assertRelative(t, "Shape", p.Shape, 2.5, 0.05)
-		assertRelative(t, "Scale", p.Scale, 1.5, 0.01)
+		assertRelative(t, "Shape", p.Shape, 2.5, 0.03)
+		assertRelative(t, "Scale", p.Scale, 1.5, 0.005)
 	})
 
 	t.Run("ChiSquare", func(t *testing.T) {
@@ -363,7 +380,7 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertRelative(t, "DF", dist.(ChiSquare).DF, 4, 0.05)
+		assertRelative(t, "DF", dist.(ChiSquare).DF, 4, 0.03)
 	})
 
 	t.Run("Cauchy", func(t *testing.T) {
@@ -376,8 +393,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := dist.(Cauchy)
-		assertRelative(t, "Mu", c.Mu, 3, 0.05)
-		assertRelative(t, "Scale", c.Scale, 2, 0.05)
+		assertRelative(t, "Mu", c.Mu, 3, 0.04)
+		assertRelative(t, "Scale", c.Scale, 2, 0.04)
 	})
 
 	t.Run("StudentT", func(t *testing.T) {
@@ -396,9 +413,9 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		st := dist.(StudentT)
-		assertRelative(t, "Mu", st.Mu, 3, 0.05)
-		assertRelative(t, "Scale", st.Scale, 2, 0.05)
-		assertRelative(t, "Nu", st.Nu, nu, 0.25)
+		assertRelative(t, "Mu", st.Mu, 3, 0.03)
+		assertRelative(t, "Scale", st.Scale, 2, 0.03)
+		assertRelative(t, "Nu", st.Nu, nu, 0.2)
 	})
 
 	t.Run("SkewNormal", func(t *testing.T) {
@@ -408,9 +425,9 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		sn := dist.(SkewNormal)
-		assertRelative(t, "Xi", sn.Xi, 1, tol)
-		assertRelative(t, "Omega", sn.Omega, 2, tol)
-		assertRelative(t, "Alpha", sn.Alpha, 3, 0.15)
+		assertRelative(t, "Xi", sn.Xi, 1, 0.03)
+		assertRelative(t, "Omega", sn.Omega, 2, 0.03)
+		assertRelative(t, "Alpha", sn.Alpha, 3, 0.1)
 	})
 
 	t.Run("InverseGaussian", func(t *testing.T) {
@@ -420,8 +437,8 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		g := dist.(InverseGaussian)
-		assertRelative(t, "Mu", g.Mu, 3, tol)
-		assertRelative(t, "Lambda", g.Lambda, 1.5, 0.1)
+		assertRelative(t, "Mu", g.Mu, 3, 0.03)
+		assertRelative(t, "Lambda", g.Lambda, 1.5, 0.06)
 	})
 
 	t.Run("GeneralizedGamma", func(t *testing.T) {
@@ -431,9 +448,49 @@ func TestFittersRecoverKnownParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		g := dist.(GeneralizedGamma)
-		assertRelative(t, "Shape", g.Shape, 1.8, 0.15)
+		assertRelative(t, "Shape", g.Shape, 1.8, 0.1)
 		assertRelative(t, "Scale", g.Scale, 2, 0.15)
-		assertRelative(t, "Power", g.Power, 0.75, 0.15)
+		assertRelative(t, "Power", g.Power, 0.75, 0.1)
+	})
+
+	t.Run("GEV", func(t *testing.T) {
+		// Zwei Formparameter: Fréchet (ξ > 0) und reverse Weibull (ξ < 0).
+		for _, xi := range []float64{0.2, -0.2} {
+			data := sampleGEV(rng, 5, 2, xi, sampleSize)
+			dist, err := GEVFitter{}.Fit(data)
+			if err != nil {
+				t.Fatalf("xi=%g: %v", xi, err)
+			}
+			g := dist.(GEV)
+			assertRelative(t, "Mu", g.Mu, 5, 0.05)
+			assertRelative(t, "Sigma", g.Sigma, 2, 0.05)
+			assertRelative(t, "Xi", g.Xi, xi, 0.25)
+		}
+	})
+
+	t.Run("BurrXII", func(t *testing.T) {
+		data := sampleBurrXII(rng, BurrXII{Scale: 3, ShapeC: 2, ShapeK: 1.5}, sampleSize)
+		dist, err := BurrXIIFitter{}.Fit(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := dist.(BurrXII)
+		assertRelative(t, "Scale", b.Scale, 3, 0.08)
+		assertRelative(t, "ShapeC", b.ShapeC, 2, 0.08)
+		assertRelative(t, "ShapeK", b.ShapeK, 1.5, 0.08)
+	})
+
+	t.Run("ZeroInflated-Gamma", func(t *testing.T) {
+		data := sampleZeroInflatedGamma(rng, 0.3, 2, 3, sampleSize)
+		dist, err := (ZeroInflatedFitter{Base: GammaFitter{}}).Fit(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		z := dist.(ZeroInflated)
+		g := z.Base.(Gamma)
+		assertRelative(t, "PZero", z.PZero, 0.3, 0.04)
+		assertRelative(t, "Alpha", g.Alpha, 2, 0.06)
+		assertRelative(t, "Beta", g.Beta, 3, 0.06)
 	})
 }
 

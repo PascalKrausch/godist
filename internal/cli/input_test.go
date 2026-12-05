@@ -182,3 +182,45 @@ func TestReadDatasetNestedJSONMultipleArrays(t *testing.T) {
 		}
 	}
 }
+
+func TestDatasetWriteWarnings(t *testing.T) {
+	t.Run("no discards writes nothing", func(t *testing.T) {
+		var buf strings.Builder
+		ds := Dataset{Values: []float64{1, 2}}
+		ds.WriteWarnings(&buf)
+		if buf.Len() != 0 {
+			t.Errorf("WriteWarnings wrote %q, want empty output", buf.String())
+		}
+	})
+
+	t.Run("discards are summarized", func(t *testing.T) {
+		var buf strings.Builder
+		ds := Dataset{
+			Values: []float64{1, 2, 3},
+			Discarded: []Discard{
+				{Location: "Zeile 2", Value: "abc", Reason: "nicht als Zahl lesbar"},
+				{Location: "Zeile 5", Value: "NaN", Reason: "nicht endlich"},
+			},
+		}
+		ds.WriteWarnings(&buf)
+		out := buf.String()
+		for _, want := range []string{"Warnung: 2 von 5 Werten verworfen", "Zeile 2", "abc", "nicht als Zahl lesbar"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("WriteWarnings output does not contain %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("more than five discards are truncated", func(t *testing.T) {
+		var buf strings.Builder
+		ds := Dataset{Values: []float64{1}}
+		for i := 0; i < 7; i++ {
+			ds.Discarded = append(ds.Discarded, Discard{Location: "x", Value: "v", Reason: "r"})
+		}
+		ds.WriteWarnings(&buf)
+		out := buf.String()
+		if !strings.Contains(out, "... und 2 weitere") {
+			t.Errorf("WriteWarnings output does not contain truncation notice:\n%s", out)
+		}
+	})
+}

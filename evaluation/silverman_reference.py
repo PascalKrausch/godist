@@ -35,7 +35,7 @@ def silverman_bandwidth(sorted_x, std_dev):
 
 
 def _kde_derivative(sorted_x, xs, bandwidth):
-    """Ablertung der Gauss-KDE an den Stützstellen xs (Fenster ±8h wie in Go)."""
+    """Ableitung der Gauss-KDE an den Stützstellen xs (Fenster ±8h wie in Go)."""
     reach = 8 * bandwidth
     lo = np.searchsorted(sorted_x, xs - reach, side="left")
     hi = np.searchsorted(sorted_x, xs + reach, side="left")

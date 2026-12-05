@@ -45,7 +45,7 @@ Verworfene Eingaben (leere Zellen, Text, `NaN`, `±Inf`, `null`) werden nicht st
 | `-column` | Name oder 0-basierter Index | Nur CSV. Ohne Angabe muss genau eine numerische Spalte vorhanden sein. Bei anderen Formaten Exit `2`. |
 | `-decimal` | `.` oder `,` | Dezimaltrennzeichen in CSV-Dateien. Standard: `.` |
 | `-all` | – | Alle ausgewählten Kandidaten vergleichen und als Tabelle ausgeben, inklusive fehlgeschlagener Fits. |
-| `-format` | `text`, `json`, `plot` | Ausgabeformat. `json` und `plot` erfordern `-all`. Standard: `text` |
+| `-format` | `text`, `json`, `plot` | Ausgabeformat. Ohne `-all` erscheint nur das AIC-beste Modell. Standard: `text` |
 | `-distribution` | Verteilungsname | Genau eine Verteilung fitten. Groß-/Kleinschreibung egal. Schließt `-include` und `-exclude` aus. |
 | `-include` | Liste, kommasepariert | Nur diese Verteilungen verwenden. Schließt `-exclude` aus. |
 | `-exclude` | Liste, kommasepariert | Diese Verteilungen aus dem Katalog auslassen. |
@@ -168,16 +168,16 @@ Replicates, deren Fit oder Metrikberechnung scheitert (z. B. Zero-Inflated-Model
 
 Jede Replicate ist ein vollständiger Fit plus Metrikberechnung; die Kosten skalieren etwa linear mit `B` und mit der Anzahl der Modelle (`-bootstrap-model=all` multipliziert den Aufwand mit der Kandidatenzahl). Die Replicates laufen parallel in einem Worker-Pool der Größe `GOMAXPROCS`.
 
-Gemessen auf Apple M3 (`go test -bench=Bootstrap -benchtime=1x ./pkg/distribution`), `n = 1000`, `B = 100`:
+Gemessen auf Apple M3 (`go test -bench=Bootstrap -benchtime=1s ./pkg/distribution`), `n = 1000`, `B = 100`:
 
 | Methode | Zeit für B=100 |
 |---------|----------------|
-| `nonparametric` | ca. 5 ms |
+| `nonparametric` | ca. 4 ms |
 | `parametric` | ca. 6 ms |
 
-Das sind ~50 µs pro Replicate; `B = 1000` kostet also etwa 50 ms pro Modell. Der Flaschenhals ist bei teuren Fittern (L-BFGS-MLE wie GEV, StudentT, GeneralizedGamma, BurrXII) deutlich höher — dort sollte `B` kleiner gewählt oder `-bootstrap-model=best` verwendet werden. `duration_ms` im Bootstrap-Objekt bzw. die Runtime in der Textausgabe zeigt die tatsächlich verbrauchte Zeit.
+Das sind ~40–60 µs pro Replicate; `B = 1000` kostet also etwa 40–60 ms pro Modell. Diese Werte gelten für den relativ günstigen Weibull-Fit; die tatsächliche Replicate-Kosten hängen stark vom Fitter und den Daten ab. Der Flaschenhals sind die rechenintensiven L-BFGS-Fitter (SkewNormal, GEV, BurrXII, GeneralizedGamma) — dort sollte `B` kleiner gewählt oder `-bootstrap-model=best` verwendet werden. `duration_ms` im Bootstrap-Objekt bzw. die Runtime in der Textausgabe zeigt die tatsächlich verbrauchte Zeit.
 
-Praxisbeispiel (Apple M3, `winequality-red.csv`, `density`, n = 1599, `B = 200`, `-bootstrap-model=all`): alle 19 erfolgreichen Modelle in **1,3 s** Wandzeit (~8 s CPU über 8 Kerne). Pro Modell für B = 200: die meisten unter 25 ms, die L-BFGS-Fitter deutlich teurer — GEV ca. 420 ms, SkewNormal ca. 360 ms, GeneralizedGamma ca. 120 ms, StudentT ca. 60 ms. Ein Lauf mit `B = 1000` über alle Modelle liegt damit grob im einstelligen Sekundenbereich; bei `B = 10000` sollte `-bootstrap-model=best` oder eine `-include`-Einschränkung gewählt werden.
+Praxisbeispiel (Apple M3, `winequality-red.csv`, `density`, n = 1599, `B = 200`, `-bootstrap-model=all`, `-bootstrap-seed=42`): alle 19 erfolgreichen Modelle in **4,2 s** Wandzeit. Pro Modell für B = 200: die meisten unter 25 ms, aber die L-BFGS Fitter sind deutlich teurer — SkewNormal ca. 2,6 s, GEV ca. 1,0 s, BurrXII und GeneralizedGamma je ca. 0,2 s, StudentT ca. 27 ms. Gegenüber früheren Ständen ist der Gesamtaufwand durch die robustere Mulistart-Strategie spürbar gestiegen; die Zahlen sind Richtwerte, da die Laufzeit auch von den konkreten Daten abhängt. Ein Lauf mit `B = 1000` über alle Modelle sollte daher eher im zehn-Sekunden- als im Sekundenbereich liegen; bei großen `B` `-bootstrap-model=best` oder eine `-include`-Einschränkung wählen.
 
 ## Dip-Test (Unimodalität)
 
@@ -256,15 +256,16 @@ Fehlgeschlagene Fits stehen nach der Tabelle unter `Models that could not be fit
 
 ### `json`
 
-Nur mit `-all`. Die Struktur ist in [JSON.md](JSON.md) beschrieben, das Schema in `docs/json.schema.json`. Das Feld `schema_version` ist aktuell `1`.
+Mit `-all` enthält `models` alle erfolgreichen Kandidaten. Ohne `-all` nur das AIC-beste Modell; `candidates` und `failures` beschreiben weiterhin den gesamten Kandidatensatz. Die Struktur ist in [JSON.md](JSON.md) beschrieben, das Schema in `docs/json.schema.json`. Das Feld `schema_version` ist aktuell `1`.
 
 ```bash
-distfit -file=werte.txt -all -format=json
+distfit -file=werte.txt -all -format=json   # alle Kandidaten
+distfit fit werte.txt -format=json          # nur der AIC-Gewinner
 ```
 
 ### `plot`
 
-Nur mit `-all`. Startet ein lokales Dashboard auf `127.0.0.1` mit freiem Port, öffnet es im Standardbrowser und läuft bis `Strg+C`. Die URL steht auf stderr, stdout bleibt leer. Anfragen mit einem anderen Host-Header als `127.0.0.1` oder `localhost` werden abgelehnt.
+Startet ein lokales Dashboard auf `127.0.0.1` mit freiem Port, öffnet es im Standardbrowser und läuft bis `Strg+C`. Mit `-all` werden alle Kandidaten angezeigt, ohne `-all` nur das AIC-beste Modell. Die URL steht auf stderr, stdout bleibt leer. Anfragen mit einem anderen Host-Header als `127.0.0.1` oder `localhost` werden abgelehnt.
 
 Das Dashboard zeigt Histogramm, KDE, Dichte, empirische und theoretische CDF sowie Q-Q-Plots. Über Checkboxen lassen sich Modelle ein- und ausblenden. Das Feld „Klassen“ setzt die Histogrammklassen (1 bis 500); „Automatisch“ stellt die Freedman-Diaconis-Wahl wieder her. Das Feld „Glättung (× Silverman)“ setzt den KDE-Glättungsfaktor; ein leerer Wert bzw. „Automatisch“ stellt die Silverman-Bandbreite wieder her. Die Daten werden dafür über `GET /api/plot?bins=N&kde=F` neu berechnet.
 
@@ -342,9 +343,8 @@ Die Ausgabe enthält `Beste Kurve: ZI-Gamma` und den Parameter `p_zero`.
 ```bash
 distfit -file=messwerte.csv -column=density -all -format=json > ergebnis.json
 distfit fit werte.txt -distribution=gamma -all -format=json
+distfit fit werte.txt -format=json   # nur der AIC-Gewinner
 ```
-
-Ohne `-all` ist JSON nicht verfügbar: `distfit fit werte.txt -distribution=gamma -format=json` gibt `-format=json erfordert -all` aus (Exit `2`).
 
 ### Modellliste
 
@@ -377,7 +377,6 @@ Typische Fehlermeldungen mit Exit-Code:
 | `fit werte.txt -distribution=normal -zero-inflated` | `Normal unterstützt keine Zero-Inflation` | `2` |
 | `fit werte.txt -file=werte.txt` | `Datei entweder als Argument oder mit -file angeben, nicht beides` | `2` |
 | `fit` | `bitte eine Datei angeben: -file=daten.csv oder distfit fit daten.csv` | `2` |
-| `-file=werte.txt -format=json` | `-format=json erfordert -all` | `2` |
 | `list distributions -format=xml` | `ungültiges -format "xml" (erlaubt: text, json)` | `2` |
 | `-file=werte.txt -column=0` | `-column wird nur für CSV-Dateien unterstützt` | `2` |
 | `-file=mehrdeutig.csv` | `mehrere numerische Spalten gefunden (…); bitte mit -column eine Spalte wählen` | `1` |

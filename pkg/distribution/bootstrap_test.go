@@ -184,3 +184,29 @@ func BenchmarkBootstrapFitParametric(b *testing.B) {
 		}
 	}
 }
+
+func TestParseBootstrapMethod(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    BootstrapMethod
+		wantErr bool
+	}{
+		{"nonparametric", "nonparametric", BootNonParametric, false},
+		{"parametric", "parametric", BootParametric, false},
+		{"empty", "", BootNonParametric, true},
+		{"unknown", "bayesian", BootNonParametric, true},
+		{"case sensitive", "Parametric", BootNonParametric, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseBootstrapMethod(tt.input)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ParseBootstrapMethod(%q) error = %v, wantErr %v", tt.input, err, tt.wantErr)
+			}
+			if !tt.wantErr && got != tt.want {
+				t.Errorf("ParseBootstrapMethod(%q) = %v, want %v", tt.input, got, tt.want)
+			}
+		})
+	}
+}

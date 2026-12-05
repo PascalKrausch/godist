@@ -100,3 +100,175 @@ func TestWriteTextReportNoGEVNote(t *testing.T) {
 		t.Error("Textbericht enthält GEV-Hinweis ohne GEV-Modell")
 	}
 }
+
+func TestWriteTextReportBootstrapSection(t *testing.T) {
+	boot := &distribution.BootstrapResult{
+		Method:     "nonparametric",
+		Requested:  100,
+		Replicates: 98,
+		Failed:     2,
+		Level:      0.95,
+		Seed:       42,
+		DurationMs: 12.5,
+		Params: []distribution.ParameterCI{
+			{Name: "mu", Mean: 0.1, Lo: -0.2, Hi: 0.4},
+		},
+		Metrics: map[string]distribution.MetricCI{
+			"aic": {Mean: 10.1, Lo: 9.5, Hi: 10.7},
+			"ks":  {Mean: 0.08, Lo: 0.05, Hi: 0.12},
+		},
+	}
+	report := BuildFitReport(
+		[]distribution.FitResult{
+			{
+				Name:      "Normal",
+				Dist:      distribution.Normal{Mu: 0, Sigma: 1},
+				Metrics:   distribution.FitMetrics{AIC: 10, BIC: 11},
+				Bootstrap: boot,
+			},
+		},
+		nil, "test.txt", "", stats.Summary{N: 10}, 0,
+	)
+
+	var buf bytes.Buffer
+	if err := WriteTextReport(&buf, report); err != nil {
+		t.Fatalf("WriteTextReport: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"Bootstrap confidence intervals (95%",
+		"Normal: 98/100 Replicates erfolgreich",
+		"2 fehlgeschlagen",
+		"mu:",
+		"metrics:",
+		"aic [",
+		"ks [",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Textbericht enthält %q nicht:\n%s", want, out)
+		}
+	}
+}
+
+func TestWriteSummaryWithOptionalSections(t *testing.T) {
+	boot := &distribution.BootstrapResult{
+		Method:     "parametric",
+		Requested:  50,
+		Replicates: 50,
+		Level:      0.9,
+		Params:     []distribution.ParameterCI{{Name: "scale", Mean: 1.1, Lo: 0.9, Hi: 1.3}},
+	}
+	dip := &DipReport{Dip: 0.02, PValue: 0.4, Simulations: 500, Seed: 1}
+	silverman := &SilvermanReport{
+		Modes: 1, CriticalBandwidth: 0.3, ReferenceBandwidth: 0.4,
+		BandwidthRatio: 0.75, PValue: 0.1, Simulations: 200, Seed: 2,
+	}
+
+	var buf bytes.Buffer
+	WriteSummary(
+		&buf,
+		distribution.Normal{Mu: 0, Sigma: 1},
+		distribution.FitMetrics{AIC: 10, BIC: 11, KSStatistic: 0.05, RMSE: 0.1},
+		"col",
+		stats.Summary{N: 7},
+		2,
+		boot, dip, silverman,
+	)
+	out := buf.String()
+
+	for _, want := range []string{
+		"=== GODIST FITTER ERGEBNIS ===",
+		"Spalte:",
+		"(verworfen: 2)",
+		"Beste Kurve:",
+		"Bootstrap (parametric, Perzentil, 50/50 Replicates):",
+		"scale:",
+		"Dip test (Hartigan)",
+		"Silverman critical-bandwidth test",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Zusammenfassung enthält %q nicht:\n%s", want, out)
+		}
+	}
+}
+
+func TestGetDistributionNameAllTypes(t *testing.T) {
+	tests := []struct {
+		dist distribution.ContinuousDistribution
+		want string
+	}{
+		{distribution.Normal{}, "Normal"},
+		{distribution.LogNormal{}, "LogNormal"},
+		{distribution.Gamma{}, "Gamma"},
+		{distribution.Weibull{}, "Weibull"},
+		{distribution.SkewNormal{}, "SkewNormal"},
+		{distribution.Beta{}, "Beta"},
+		{distribution.Exponential{}, "Exponential"},
+		{distribution.Gumbel{}, "Gumbel"},
+		{distribution.GEV{}, "GEV"},
+		{distribution.Laplace{}, "Laplace"},
+		{distribution.Logistic{}, "Logistic"},
+		{distribution.LogLogistic{}, "LogLogistic"},
+		{distribution.BurrXII{}, "BurrXII"},
+		{distribution.Rayleigh{}, "Rayleigh"},
+		{distribution.Pareto{}, "Pareto"},
+		{distribution.ChiSquare{}, "ChiSquare"},
+		{distribution.Cauchy{}, "Cauchy"},
+		{distribution.StudentT{}, "StudentT"},
+		{distribution.InverseGaussian{}, "InverseGaussian"},
+		{distribution.GeneralizedGamma{}, "GeneralizedGamma"},
+		{distribution.ZeroInflated{Base: distribution.Gamma{}}, "ZI-Gamma"},
+		{distribution.ZeroInflated{}, "ZI-Unknown"},
+		{nil, "Unknown"},
+	}
+	for _, tt := range tests {
+		if got := getDistributionName(tt.dist); got != tt.want {
+			t.Errorf("getDistributionName(%T) = %q, want %q", tt.dist, got, tt.want)
+		}
+	}
+}
+
+func TestFormatRuntime(t *testing.T) {
+	tests := []struct {
+		ms   float64
+		want string
+	}{
+		{0, "0.0 ms"},
+		{999.9, "999.9 ms"},
+		{1500, "1.50 s"},
+		{2500, "2.50 s"},
+	}
+	for _, tt := range tests {
+		if got := formatRuntime(tt.ms); got != tt.want {
+			t.Errorf("formatRuntime(%v) = %q, want %q", tt.ms, got, tt.want)
+		}
+	}
+}
+
+func TestDiscardedSuffix(t *testing.T) {
+	if got := discardedSuffix(0); got != "" {
+		t.Errorf("discardedSuffix(0) = %q, want empty", got)
+	}
+	if got := discardedSuffix(3); got != " (verworfen: 3)" {
+		t.Errorf("discardedSuffix(3) = %q, want %q", got, " (verworfen: 3)")
+	}
+}
+
+func TestFormatParams(t *testing.T) {
+	if got := formatParams(nil); got != "-" {
+		t.Errorf("formatParams(nil) = %q, want -", got)
+	}
+	got := formatParams(map[string]float64{"b": 2, "a": 1})
+	if got != "a=1, b=2" {
+		t.Errorf("formatParams = %q, want sorted %q", got, "a=1, b=2")
+	}
+}
+
+func TestPercentLabel(t *testing.T) {
+	if got := percentLabel(0.95); got != "95%" {
+		t.Errorf("percentLabel(0.95) = %q, want 95%%", got)
+	}
+	if got := percentLabel(0.9); got != "90%" {
+		t.Errorf("percentLabel(0.9) = %q, want 90%%", got)
+	}
+}

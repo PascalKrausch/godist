@@ -1,12 +1,14 @@
 package plotserver
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PascalKrausch/godist/internal/plot"
 	"github.com/PascalKrausch/godist/pkg/distribution"
@@ -162,5 +164,40 @@ func TestPostIsNotAllowed(t *testing.T) {
 func TestHandlerRejectsInvalidAddress(t *testing.T) {
 	if _, err := Handler(func(int, float64) plot.Payload { return plot.Payload{} }, "no-port-here"); err == nil {
 		t.Error("Handler() with address without port returned no error")
+	}
+}
+
+func TestServeServesUntilContextDone(t *testing.T) {
+	models := []plot.Model{{Name: "Normal", Dist: distribution.Normal{Mu: 3, Sigma: 1}}}
+	source := func(bins int, kdeFactor float64) plot.Payload {
+		return plot.BuildPayloadWithBins([]float64{1, 2, 3, 4, 5}, models, bins, kdeFactor, nil)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan string, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Serve(ctx, source, func(url string) { ready <- url })
+	}()
+
+	url := <-ready
+	resp, err := http.Get(url + "/api/plot")
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /api/plot: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/plot: status = %d, want 200", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Serve() error = %v, want nil after cancel", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve() did not return after context cancel")
 	}
 }

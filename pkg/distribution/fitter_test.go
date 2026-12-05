@@ -219,3 +219,26 @@ func TestOwenTAccuracy(t *testing.T) {
 		}
 	}
 }
+
+func TestFitOneSuccessAndFailure(t *testing.T) {
+	data := []float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+
+	ok := fitOne(ExponentialFitter{}, data)
+	if ok.failure != nil {
+		t.Fatalf("fitOne() failure = %+v, want success", ok.failure)
+	}
+	if ok.result.Name != "Exponential" || ok.result.Dist == nil {
+		t.Errorf("fitOne() result = %+v, want Exponential model", ok.result)
+	}
+	if ok.result.Metrics.SampleSize != len(data) {
+		t.Errorf("SampleSize = %d, want %d", ok.result.Metrics.SampleSize, len(data))
+	}
+
+	bad := fitOne(ExponentialFitter{}, []float64{-1, 2, 3})
+	if bad.failure == nil {
+		t.Fatal("fitOne() with negative data returned no failure")
+	}
+	if bad.failure.Name != "Exponential" || bad.failure.Error == "" {
+		t.Errorf("failure = %+v, want named error", bad.failure)
+	}
+}

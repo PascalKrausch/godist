@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-const wineCSV = "../../testdata/winequality-red.csv"
+const wineCSV = "../../testdata/wine/winequality-red.csv"
 
 func runCLI(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
@@ -41,8 +41,7 @@ func TestRunExitCodes(t *testing.T) {
 		{"positional argument", []string{"-file=" + txt, "extra"}, 2},
 		{"invalid format", []string{"-file=" + txt, "-format=xml"}, 2},
 		{"invalid decimal", []string{"-file=" + txt, "-decimal=;"}, 2},
-		{"json without all", []string{"-file=" + txt, "-format=json"}, 2},
-		{"plot without all", []string{"-file=" + txt, "-format=plot"}, 2},
+		{"json without all", []string{"-file=" + txt, "-format=json"}, 0},
 		{"column on txt", []string{"-file=" + txt, "-column=a"}, 2},
 		{"unsupported extension", []string{"-file=d.xlsx"}, 2},
 		{"ambiguous csv without column", []string{"-file=" + wineCSV}, 1},
@@ -95,6 +94,34 @@ func TestRunJSONReportContainsDiscardedCount(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "Warnung: 1 von 6 Werten verworfen") {
 		t.Errorf("stderr missing warning, got: %q", stderr)
+	}
+}
+
+func TestRunJSONWithoutAllContainsOnlyBestModel(t *testing.T) {
+	path := writeFile(t, "d.txt", "1.5\n2.5\n3.1\n4.2\n2.2\n")
+	code, stdout, stderr := runCLI(t, "-file="+path, "-format=json")
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, stderr)
+	}
+	var report struct {
+		Candidates       int    `json:"candidates"`
+		BestDistribution string `json:"best_distribution"`
+		Models           []struct {
+			Name string  `json:"name"`
+			AIC  float64 `json:"aic"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("stdout is not valid JSON: %v\n%s", err, stdout)
+	}
+	if len(report.Models) != 1 {
+		t.Fatalf("models = %d, want exactly the AIC winner", len(report.Models))
+	}
+	if report.BestDistribution == "" {
+		t.Error("best_distribution missing")
+	}
+	if report.Candidates < 1 {
+		t.Errorf("candidates = %d, want >= 1", report.Candidates)
 	}
 }
 
