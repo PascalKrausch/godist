@@ -51,7 +51,7 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	fs.Usage = func() { writeUsage(stderr, fs) }
 
 	fileFlag := fs.String("file", "", "Pfad zur Datei (.csv, .json, .txt)")
-	column := fs.String("column", "", "CSV: Spaltenname oder 0-basierter Index (ohne Angabe: einzige numerische Spalte)")
+	column := fs.String("column", "", "CSV/JSON: Spaltenname oder Feldname (ohne Angabe: einzige numerische Spalte/Feld)")
 	allModels := fs.Bool("all", false, "Alle Modelle vergleichen statt nur das beste anzuzeigen")
 	format := fs.String("format", "text", "Ausgabeformat: text, json oder plot (ohne -all nur das AIC-beste Modell)")
 	decimal := fs.String("decimal", ".", "Dezimaltrennzeichen: . oder ,")
@@ -290,8 +290,9 @@ func validateFlags(filePath, column, format, decimal string) error {
 	default:
 		return fmt.Errorf("nicht unterstütztes Dateiformat für %s (erlaubt: .csv, .json, .txt)", filePath)
 	}
-	if column != "" && strings.ToLower(filepath.Ext(filePath)) != ".csv" {
-		return errors.New("-column wird nur für CSV-Dateien unterstützt")
+	ext := strings.ToLower(filepath.Ext(filePath))
+	if column != "" && ext != ".csv" && ext != ".json" {
+		return errors.New("-column wird nur für CSV- und JSON-Dateien unterstützt")
 	}
 	switch format {
 	case "text", "json", "plot":

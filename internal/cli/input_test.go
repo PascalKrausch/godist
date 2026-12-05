@@ -130,7 +130,7 @@ func TestReadDatasetStripsUTF8BOM(t *testing.T) {
 
 func TestReadDatasetJSONNullIsDiscarded(t *testing.T) {
 	path := writeTempFile(t, "d.json", `[1.5, null, 2.5, "x"]`)
-	ds, err := ReadDataset(path, ReadOptions{})
+	ds, err := ReadDataset(path, ReadOptions{Column: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +147,10 @@ func TestReadDatasetColumnOnlyForCSV(t *testing.T) {
 	if _, err := ReadDataset(path, ReadOptions{Column: "x"}); err == nil {
 		t.Fatal("expected error for -column on txt file")
 	}
+	path2 := writeTempFile(t, "d2.txt", "1\n2\n")
+	if _, err := ReadDataset(path2, ReadOptions{Column: "x"}); err == nil {
+		t.Fatal("expected error for -column on txt file")
+	}
 }
 
 func TestReadDatasetNoValidValuesIsError(t *testing.T) {
@@ -159,7 +163,7 @@ func TestReadDatasetNoValidValuesIsError(t *testing.T) {
 func TestReadDatasetNestedJSON(t *testing.T) {
 	// Test mit verschachtelter JSON-Struktur wie Open-Meteo
 	path := writeTempFile(t, "d.json", `{"hourly":{"wind_speed_10m":[1.5,2.5,3.5]}}`)
-	ds, err := ReadDataset(path, ReadOptions{})
+	ds, err := ReadDataset(path, ReadOptions{Column: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,13 +177,91 @@ func TestReadDatasetNestedJSONMultipleArrays(t *testing.T) {
 	// Mehrfach lesen, weil Map-Iteration in Go zufällig ist.
 	path := writeTempFile(t, "d.json", `{"a":[1,2],"b":[3,4]}`)
 	for i := 0; i < 50; i++ {
-		ds, err := ReadDataset(path, ReadOptions{})
+		ds, err := ReadDataset(path, ReadOptions{Column: ""})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if want := []float64{1, 2}; !reflect.DeepEqual(ds.Values, want) {
 			t.Fatalf("Durchlauf %d: Values = %v, want %v", i, ds.Values, want)
 		}
+	}
+}
+
+func TestReadDatasetJSONArrayOfObjectsWithColumn(t *testing.T) {
+	// Test mit Array von Objekten und -column
+	path := writeTempFile(t, "d.json", `[{"value": 1.5}, {"value": 2.5}, {"value": 3.5}]`)
+	ds, err := ReadDataset(path, ReadOptions{Column: "value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1.5, 2.5, 3.5}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+	if ds.Column != "value" {
+		t.Errorf("Column = %q, want value", ds.Column)
+	}
+}
+
+func TestReadDatasetJSONArrayOfObjectsAutoDetect(t *testing.T) {
+	// Test mit Array von Objekten und einem numerischen Feld (Auto-Detection)
+	path := writeTempFile(t, "d.json", `[{"wind_speed": 1.5}, {"wind_speed": 2.5}]`)
+	ds, err := ReadDataset(path, ReadOptions{Column: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1.5, 2.5}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+	if ds.Column != "wind_speed" {
+		t.Errorf("Column = %q, want wind_speed", ds.Column)
+	}
+}
+
+func TestReadDatasetJSONArrayOfObjectsMultipleNumericFieldsRequireColumn(t *testing.T) {
+	// Test mit Array von Objekten und mehreren numerischen Feldern ohne -column
+	path := writeTempFile(t, "d.json", `[{"a": 1, "b": 2}, {"a": 3, "b": 4}]`)
+	_, err := ReadDataset(path, ReadOptions{Column: ""})
+	if err == nil || !strings.Contains(err.Error(), "-column") {
+		t.Fatalf("err = %v, want hint to use -column", err)
+	}
+}
+
+func TestReadDatasetJSONArrayOfObjectsUnknownField(t *testing.T) {
+	// Test mit nicht existierendem Feld - sollte fehlschlagen, weil keine gültigen Werte
+	path := writeTempFile(t, "d.json", `[{"value": 1.5}, {"value": 2.5}]`)
+	_, err := ReadDataset(path, ReadOptions{Column: "unknown"})
+	if err == nil {
+		t.Fatal("expected error when no valid values found")
+	}
+}
+
+func TestReadDatasetJSONArrayOfObjectsWithNonNumericValues(t *testing.T) {
+	// Test mit gemischten Werten im Feld
+	path := writeTempFile(t, "d.json", `[{"value": 1.5}, {"value": "x"}, {"value": 2.5}]`)
+	ds, err := ReadDataset(path, ReadOptions{Column: "value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1.5, 2.5}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+	if len(ds.Discarded) != 1 {
+		t.Fatalf("Discarded = %+v, want 1 entry", ds.Discarded)
+	}
+}
+
+func TestReadDatasetJSONArrayOfObjectsRealWorldExample(t *testing.T) {
+	// Test mit dem echten Beispiel aus der Datei
+	path := writeTempFile(t, "d.json", `[{"year": 1985, "max_wind_gust": 91.4}, {"year": 1986, "max_wind_gust": 108.4}]`)
+	ds, err := ReadDataset(path, ReadOptions{Column: "max_wind_gust"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{91.4, 108.4}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+	if ds.Column != "max_wind_gust" {
+		t.Errorf("Column = %q, want max_wind_gust", ds.Column)
 	}
 }
 

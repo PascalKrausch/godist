@@ -46,15 +46,15 @@ func ReadDataset(path string, opts ReadOptions) (Dataset, error) {
 	}
 
 	ext := strings.ToLower(filepath.Ext(path))
-	if opts.Column != "" && ext != ".csv" {
-		return Dataset{}, fmt.Errorf("-column wird nur für CSV-Dateien unterstützt")
+	if opts.Column != "" && ext != ".csv" && ext != ".json" {
+		return Dataset{}, fmt.Errorf("-column wird nur für CSV- und JSON-Dateien unterstützt")
 	}
 
 	var ds Dataset
 	var err error
 	switch ext {
 	case ".json":
-		ds, err = readJSON(path)
+		ds, err = readJSON(path, opts.Column)
 	case ".txt":
 		ds, err = readTXT(path, opts.Decimal)
 	case ".csv":
@@ -123,7 +123,7 @@ func readTXT(path, decimal string) (Dataset, error) {
 	return ds, nil
 }
 
-func readJSON(path string) (Dataset, error) {
+func readJSON(path string, column string) (Dataset, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Dataset{}, err
@@ -146,6 +146,12 @@ func readJSON(path string) (Dataset, error) {
 		}
 	}
 
+	// Prüfen, ob es ein Array von Objekten ist
+	if isArrayOfObjects(items) {
+		return readJSONArrayOfObjects(items, column)
+	}
+
+	// Bisheriges Verhalten: Array von Zahlen
 	var ds Dataset
 	for i, item := range items {
 		location := fmt.Sprintf("Element %d", i+1)
@@ -206,6 +212,112 @@ func isNumericArray(arr []any) bool {
 		}
 	}
 	return true
+}
+
+// isArrayOfObjects prüft, ob ein Array nur Objekte (maps) enthält
+func isArrayOfObjects(arr []any) bool {
+	if len(arr) == 0 {
+		return false
+	}
+	for _, item := range arr {
+		if _, ok := item.(map[string]any); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// readJSONArrayOfObjects liest ein Array von Objekten und extrahiert Werte aus einem Feld
+func readJSONArrayOfObjects(items []any, column string) (Dataset, error) {
+	var ds Dataset
+
+	// Wenn column angegeben ist, Werte aus diesem Feld extrahieren
+	if column != "" {
+		for i, item := range items {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				ds.discard(fmt.Sprintf("Element %d", i+1), fmt.Sprint(item), "kein Objekt")
+				continue
+			}
+			value, ok := obj[column]
+			if !ok {
+				ds.discard(fmt.Sprintf("Element %d", i+1), fmt.Sprint(item), fmt.Sprintf("Feld %q nicht gefunden", column))
+				continue
+			}
+			location := fmt.Sprintf("Element %d, Feld %q", i+1, column)
+			switch v := value.(type) {
+			case json.Number:
+				if num, reason := parseCell(v.String(), "."); reason != "" {
+					ds.discard(location, v.String(), reason)
+				} else {
+					ds.Values = append(ds.Values, num)
+				}
+			case float64:
+				// JSON-Decoder wandelt Zahlen manchmal zu float64
+				if num, reason := parseCell(fmt.Sprint(v), "."); reason != "" {
+					ds.discard(location, fmt.Sprint(v), reason)
+				} else {
+					ds.Values = append(ds.Values, num)
+				}
+			default:
+				ds.discard(location, fmt.Sprint(v), "kein Zahlenwert")
+			}
+		}
+		ds.Column = column
+		return ds, nil
+	}
+
+	// Auto-Detection: Finde das erste numerische Feld
+	numericFields := extractNumericFields(items)
+	if len(numericFields) == 0 {
+		return Dataset{}, fmt.Errorf("kein numerisches Feld im JSON-Array gefunden")
+	}
+	if len(numericFields) > 1 {
+		names := make([]string, len(numericFields))
+		for i, f := range numericFields {
+			names[i] = f
+		}
+		return Dataset{}, fmt.Errorf("mehrere numerische Felder gefunden (%s); bitte mit -column ein Feld wählen", strings.Join(names, ", "))
+	}
+
+	// Verwende das einzige numerische Feld
+	return readJSONArrayOfObjects(items, numericFields[0])
+}
+
+// extractNumericFields findet alle Felder, die in mindestens einem Objekt einen numerischen Wert haben
+func extractNumericFields(items []any) []string {
+	fields := make(map[string]bool)
+	for _, item := range items {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		for key, value := range obj {
+			if isNumericValue(value) {
+				fields[key] = true
+			}
+		}
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	// Sortiere die Felder alphabetisch für deterministisches Verhalten
+	result := make([]string, 0, len(fields))
+	for key := range fields {
+		result = append(result, key)
+	}
+	sort.Strings(result)
+	return result
+}
+
+// isNumericValue prüft, ob ein Wert numerisch ist (json.Number oder float64)
+func isNumericValue(v any) bool {
+	switch v.(type) {
+	case json.Number, float64:
+		return true
+	default:
+		return false
+	}
 }
 
 func readCSV(path string, opts ReadOptions) (Dataset, error) {

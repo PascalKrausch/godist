@@ -26,7 +26,7 @@ distfit list distributions [-format=text|json]
 | Endung | Format |
 |--------|--------|
 | `.txt` | Ein Zahlenwert pro Zeile |
-| `.json` | Array von Zahlen. Ein JSON-Objekt wird akzeptiert, wenn es ein numerisches Array auf oberster Ebene enthält; gibt es mehrere, wird das Array mit dem alphabetisch ersten Schlüssel verwendet. |
+| `.json` | Array von Zahlen (z. B. `[1.5, 2.5, 3.5]`). Ein JSON-Objekt wird akzeptiert, wenn es ein numerisches Array auf oberster Ebene enthält; gibt es mehrere, wird das Array mit dem alphabetisch ersten Schlüssel verwendet. Array von Objekten wird ebenfalls unterstützt (z. B. `[{"value": 1.5}, {"value": 2.5}]`); dabei kann mit `-column` das Feld angegeben werden, aus dem die Werte extrahiert werden sollen. Ohne `-column` wird das einzige numerische Feld automatisch gewählt. |
 | `.csv` | Trennzeichen Semikolon. Die erste Zeile gilt als Header, wenn sie keine Zahlen enthält. |
 
 Bei CSV-Dateien mit mehreren numerischen Spalten muss mit `-column` eine Spalte gewählt werden, sonst bricht die CLI mit Exit `1` ab:
@@ -42,7 +42,7 @@ Verworfene Eingaben (leere Zellen, Text, `NaN`, `±Inf`, `null`) werden nicht st
 | Flag | Wert | Bedeutung |
 |------|------|-----------|
 | `-file` | Pfad | Eingabedatei (`.txt`, `.json`, `.csv`). Bei `fit` alternativ als Positionsargument. |
-| `-column` | Name oder 0-basierter Index | Nur CSV. Ohne Angabe muss genau eine numerische Spalte vorhanden sein. Bei anderen Formaten Exit `2`. |
+| `-column` | Name oder 0-basierter Index | CSV/JSON. Ohne Angabe muss genau eine numerische Spalte/Feld vorhanden sein. Bei anderen Formaten Exit `2`. |
 | `-decimal` | `.` oder `,` | Dezimaltrennzeichen in CSV-Dateien. Standard: `.` |
 | `-all` | – | Alle ausgewählten Kandidaten vergleichen und als Tabelle ausgeben, inklusive fehlgeschlagener Fits. |
 | `-format` | `text`, `json`, `plot` | Ausgabeformat. Ohne `-all` erscheint nur das AIC-beste Modell. Standard: `text` |
@@ -324,6 +324,26 @@ distfit -file=messwerte.csv -column=1 -all
 
 # Dezimalkomma statt Punkt
 distfit -file=messwerte_de.csv -column=density -decimal=, -all
+```
+
+### JSON-Dateien
+
+```bash
+# Einfaches Array von Zahlen
+printf '[1.5, 2.5, 3.5]' > werte.json
+distfit -file=werte.json
+
+# Array von Objekten mit -column
+printf '[{"value": 1.5}, {"value": 2.5}, {"value": 3.5}]' > objekte.json
+distfit -file=objekte.json -column=value
+
+# Array von Objekten mit einem numerischen Feld (Auto-Detection)
+printf '[{"wind_speed": 10.5}, {"wind_speed": 12.3}]' > wind.json
+distfit -file=wind.json
+
+# Array von Objekten mit mehreren numerischen Feldern erfordert -column
+printf '[{"a": 1, "b": 2}, {"a": 3, "b": 4}]' > multi.json
+distfit -file=multi.json -column=a
 ```
 
 ### Nullwerte mit Zero-Inflation
