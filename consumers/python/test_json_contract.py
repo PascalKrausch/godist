@@ -16,7 +16,7 @@ from distfit_client import FitReport, run_distfit  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 SCHEMA = json.loads((REPO / "docs" / "json.schema.json").read_text(encoding="utf-8"))
-WINE = str(REPO / "testdata" / "winequality-red.csv")
+WINE = str(REPO / "testdata" / "wine" / "winequality-red.csv")
 
 
 class DistfitContractTest(unittest.TestCase):

@@ -45,8 +45,8 @@ jobs:
 
       - name: Plot-Daten gegen SciPy vergleichen
         run: |
-          python evaluation/compare_plot.py --path testdata/winequality-red.csv --column alcohol
-          python evaluation/compare_plot.py --path testdata/winequality-red.csv --column "citric acid" --zero-inflated
+          python evaluation/compare_plot.py --path testdata/wine/winequality-red.csv --column alcohol
+          python evaluation/compare_plot.py --path testdata/wine/winequality-red.csv --column "citric acid" --zero-inflated
 
   scipy-compare:
     # Vergleich der Go-Fits gegen SciPy auf möglichst unterschiedlichen Daten:
@@ -57,17 +57,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: density, path: testdata/winequality-red.csv, column: density }
-          - { name: alcohol, path: testdata/winequality-red.csv, column: alcohol }
-          - { name: residual-sugar, path: testdata/winequality-red.csv, column: "residual sugar" }
-          - { name: chlorides, path: testdata/winequality-red.csv, column: chlorides }
-          - { name: quality, path: testdata/winequality-red.csv, column: quality }
-          - { name: citric-acid-zi, path: testdata/winequality-red.csv, column: "citric acid", extra: "--zero-inflated" }
-          - { name: sulfur-dioxide-white, path: testdata/winequality-white.csv, column: "free sulfur dioxide" }
-          - { name: density-white, path: testdata/winequality-white.csv, column: density }
-          - { name: rings-silverman, path: testdata/abalone_new.csv, column: Rings, extra: "--silverman --silverman-simulations=500" }
-          - { name: height-zi, path: testdata/abalone_new.csv, column: Height, extra: "--zero-inflated" }
-          - { name: alcohol-bootstrap, path: testdata/winequality-red.csv, column: alcohol, extra: "--bootstrap=500 --bootstrap-seed=42" }
+          - { name: density, path: testdata/wine/winequality-red.csv, column: density }
+          - { name: alcohol, path: testdata/wine/winequality-red.csv, column: alcohol }
+          - { name: residual-sugar, path: testdata/wine/winequality-red.csv, column: "residual sugar" }
+          - { name: chlorides, path: testdata/wine/winequality-red.csv, column: chlorides }
+          - { name: quality, path: testdata/wine/winequality-red.csv, column: quality }
+          - { name: citric-acid-zi, path: testdata/wine/winequality-red.csv, column: "citric acid", extra: "--zero-inflated" }
+          - { name: sulfur-dioxide-white, path: testdata/wine/winequality-white.csv, column: "free sulfur dioxide" }
+          - { name: density-white, path: testdata/wine/winequality-white.csv, column: density }
+          - { name: rings-silverman, path: testdata/abalone/abalone_new.csv, column: Rings, extra: "--silverman --silverman-simulations=500" }
+          - { name: height-zi, path: testdata/abalone/abalone_new.csv, column: Height, extra: "--zero-inflated" }
+          - { name: alcohol-bootstrap, path: testdata/wine/winequality-red.csv, column: alcohol, extra: "--bootstrap=500 --bootstrap-seed=42" }
     steps:
       - uses: actions/checkout@v4
 
