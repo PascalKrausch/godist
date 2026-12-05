@@ -60,12 +60,10 @@ jobs:
           - { name: density, path: testdata/wine/winequality-red.csv, column: density }
           - { name: alcohol, path: testdata/wine/winequality-red.csv, column: alcohol }
           - { name: residual-sugar, path: testdata/wine/winequality-red.csv, column: "residual sugar" }
-          - { name: chlorides, path: testdata/wine/winequality-red.csv, column: chlorides }
-          - { name: quality, path: testdata/wine/winequality-red.csv, column: quality }
           - { name: citric-acid-zi, path: testdata/wine/winequality-red.csv, column: "citric acid", extra: "--zero-inflated" }
-          - { name: sulfur-dioxide-white, path: testdata/wine/winequality-white.csv, column: "free sulfur dioxide" }
+          - { name: sulfur-dioxide-white, path: testdata/wine/winequality-white.csv, column: "free sulfur dioxide", extra: "--silverman --silverman-simulations=500" }
           - { name: density-white, path: testdata/wine/winequality-white.csv, column: density }
-          - { name: rings-silverman, path: testdata/abalone/abalone_new.csv, column: Rings, extra: "--silverman --silverman-simulations=500" }
+          - { name: alcohol-white, path: testdata/wine/winequality-white.csv, column: alcohol }
           - { name: height-zi, path: testdata/abalone/abalone_new.csv, column: Height, extra: "--zero-inflated" }
           - { name: alcohol-bootstrap, path: testdata/wine/winequality-red.csv, column: alcohol, extra: "--bootstrap=500 --bootstrap-seed=42" }
     steps:

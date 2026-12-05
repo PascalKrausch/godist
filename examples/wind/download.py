@@ -6,21 +6,28 @@ START_DATE = "2023-01-01"
 END_DATE = "2025-12-31"
 
 LOCATION = [
-    {"name": "brocken", "latitude": 51.7991, "longitude": 10.6156},
-    {"name": "husum", "latitude": 54.4841, "longitude": 9.0600},
-    {"name": "helgoland", "latitude": 54.1833, "longitude": 7.8833},
-    {"name": "schwäbische-alb", "latitude": 48.5000, "longitude": 9.5000},
-    {"name": "rostock", "latitude": 54.0833, "longitude": 12.1333},
+    {"name": "Brocken", "latitude": 51.7991, "longitude": 10.6156},
+    {"name": "Husum", "latitude": 54.4841, "longitude": 9.0600},
+    {"name": "Helgoland", "latitude": 54.1833, "longitude": 7.8833},
+    {"name": "Schwäbische-alb", "latitude": 48.5000, "longitude": 9.5000},
+    {"name": "Rostock", "latitude": 54.0833, "longitude": 12.1333},
     {"name": "Münster", "latitude": 51.9607, "longitude": 7.6261},
     {"name": "Kempten", "latitude": 47.7261, "longitude": 10.3139},
     {"name": "Mannheim", "latitude": 49.4875, "longitude": 8.4660},
     {"name": "Garmisch-Partenkirchen", "latitude": 47.4925, "longitude": 11.0950},
     {"name": "Köln", "latitude": 50.9375, "longitude": 6.9603},
     {"name": "Pforzheim", "latitude": 48.8925, "longitude": 8.6947},
+    {"name": "Kap Arkona", "latitude": 54.6333, "longitude": 13.4333},
+    {"name": "Lindenberg", "latitude": 51.8417, "longitude": 12.5233},
+    {"name": "Lausitz", "latitude": 51.5000, "longitude": 14.1667},
+    {"name": "Erfurt", "latitude": 50.9833, "longitude": 11.0333},
+    {"name": "Wasserkuppe", "latitude": 50.4970, "longitude": 9.9417},
+    {"name": "Feldberg", "latitude": 47.9211, "longitude": 8.0036},
+    {"name": "Zugspitze", "latitude": 47.4211, "longitude": 10.9856},
+    {"name": "Regensburg", "latitude": 49.0139, "longitude": 12.1016},
+    {"name": "Lüneburg", "latitude": 53.2500, "longitude": 10.4167},
     ]
 
-
-# Ohne CSV-Parameter liefert Open-Meteo standardmäßig JSON
 def get_url(latitude, longitude):
     return (
         f"https://archive-api.open-meteo.com/v1/archive?"

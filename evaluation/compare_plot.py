@@ -6,7 +6,7 @@ Die Modellparameter stammen aus der Go-Payload. Verglichen wird daher nur die Pl
 Die Anpassung selbst prüft compare.py.
 
 Aufruf aus dem Repository-Wurzelverzeichnis:
-    python evaluation/compare_plot.py --path testdata/winequality-red.csv --column alcohol
+    python evaluation/compare_plot.py --path testdata/wine/winequality-red.csv --column alcohol
 """
 import argparse
 import json

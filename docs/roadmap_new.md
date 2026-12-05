@@ -127,6 +127,43 @@ Erweiterung der bisherigen eindimensionalen Modellrangliste um eine quantitative
 
 Akaike Weights sind dabei keine absoluten Wahrscheinlichkeiten dafür, dass ein Modell wahr ist. Sie hängen von der betrachteten Modellmenge und der Vergleichbarkeit der verwendeten Likelihoods ab.
 
+### 2.3.1 Cross-Validation
+
+**Problemstellung**
+
+Bei kleinen Stichprobenumfängen, beispielsweise dem Palmer-Penguins-Datensatz, kann die Auswahl einer parametrischen Verteilung anhand des AIC zu Ergebnissen führen, die hinsichtlich ihrer Generalisierungsfähigkeit kritisch zu hinterfragen sind.
+
+Insbesondere flexible Verteilungen mit mehreren freien Parametern können die empirische Verteilung sehr gut approximieren, ohne notwendigerweise eine entsprechend gute Beschreibung bisher ungesehener Beobachtungen zu liefern.
+
+Ein Beispiel hierfür ist die vierparametrige Beta-Verteilung mit datenabhängig geschätzten Trägergrenzen, die bei verschiedenen Penguin-Merkmalen regelmäßig den niedrigsten AIC erreicht, obwohl einfachere Verteilungsfamilien wie Normal oder LogNormal aus fachlicher Sicht ebenfalls plausible Kandidaten darstellen.
+
+**Geplanter Ansatz**
+
+Ergänzung der Modellbewertung um Cross-Validation (CV), um die Vorhersagefähigkeit der angepassten Verteilungsmodelle anhand zurückgehaltener Daten zu untersuchen.
+
+Vorgesehen ist zunächst eine wiederholte K-Fold-Cross-Validation. Dabei werden die Daten in mehrere Teilmengen aufgeteilt. Die Modellparameter werden jeweils auf den Trainingsdaten geschätzt und anschließend anhand der zurückgehaltenen Beobachtungen bewertet.
+
+Als primäres Bewertungskriterium soll der mittlere prädiktive Log-Score (Out-of-Sample Log-Likelihood) verwendet werden.
+
+**Zusätzlicher Nutzen**
+
+- **Out-of-Sample-Generalisation:** Bewertung der Fähigkeit eines Modells, bisher ungesehene Beobachtungen zu beschreiben.
+- **Ergänzung zur AIC-Modellselektion:** Empirische Bewertung der Vorhersagegüte als zusätzliche Perspektive zum informationskriteriumsbasierenden Modellvergleich.
+- **Ergänzung zum Bootstrap:** Während Bootstrap primär die Unsicherheit und Stabilität der Parameterschätzungen untersucht, bewertet Cross-Validation die Generalisierungsfähigkeit der angepassten Modelle.
+- **Modellkomplexität:** Untersuchung, ob zusätzliche Modellparameter tatsächlich zu einer besseren Vorhersageleistung führen oder lediglich die Anpassung an die Trainingsdaten verbessern.
+- **Erweiterbarkeit:** Grundlage für spätere Out-of-Sample-Bewertungen anwendungsorientierter Kennzahlen, insbesondere von Quantilen, Überschreitungswahrscheinlichkeiten und Risikomaßen.
+
+**Methodische Herausforderungen**
+
+- Bei kleinen Stichproben können die Ergebnisse stark von der Fold-Aufteilung abhängen. Wiederholte Cross-Validation soll diese Unsicherheit reduzieren.
+- Alle Modellkandidaten müssen anhand identischer Datenaufteilungen verglichen werden.
+- Datenabhängig geschätzte Trägergrenzen, insbesondere bei der vierparametrigen Beta-Verteilung, können dazu führen, dass Validierungsbeobachtungen außerhalb des geschätzten Trägers liegen. Solche Fälle müssen ausdrücklich als Modellgrenzen behandelt und dürfen nicht numerisch kaschiert werden.
+- Bei gerundeten oder diskretisierten Messwerten ist langfristig eine intervallbasierte prädiktive Bewertung zu berücksichtigen.
+
+Cross-Validation soll die bestehenden AIC/BIC-Verfahren und Bootstrap-Analysen ergänzen, nicht ersetzen.
+
+
+
 ### 2.4 Zensierte und trunkierte Daten
 
 **Problemstellung**
