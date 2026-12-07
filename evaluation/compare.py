@@ -40,6 +40,9 @@ from scipy.stats import (
 )
 
 
+STUDENT_T_NU_FLAT = 1000.0
+
+
 def load_data(path, column):
     if path.lower().endswith(".json"):
         df = pd.read_json(path)
@@ -967,6 +970,10 @@ def main():
                 mismatches.append(
                     f"{name}.{key}: nicht endlich (Go={gv}, SciPy={sv})"
                 )
+                continue
+            if name == "StudentT" and key == "nu" and min(gv, sv) >= STUDENT_T_NU_FLAT:
+                # Bei großem ν ist die Likelihood über ν flach (t ≈ Normal), ν ist dort
+                # nicht identifizierbar. AIC und KS werden oben bereits verglichen.
                 continue
             denom = max(abs(gv), abs(sv), 1e-9)
             rel = abs(gv - sv) / denom
