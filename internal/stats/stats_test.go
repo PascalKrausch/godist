@@ -53,6 +53,41 @@ func TestDescribeMatchesReference(t *testing.T) {
 	}
 }
 
+// Handgerechnete Referenzwerte: m2, m3, m4 mit Divisor n (nicht n-1).
+func TestPopulationMomentsMatchReference(t *testing.T) {
+	tests := []struct {
+		name         string
+		data         []float64
+		wantSkew     float64
+		wantKurtosis float64
+	}{
+		{"symmetrisch mit Wiederholungen", []float64{2, 4, 4, 4, 5, 5, 7, 9}, 0.65625, 2.78125},
+		{"rechtsschief mit Ausreißer", []float64{1, 2, 3, 4, 10}, 36 / math.Pow(10, 1.5), 2.788},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			skew, kurt := PopulationMoments(tt.data)
+			assertClose(t, "Skewness", skew, tt.wantSkew)
+			assertClose(t, "Kurtosis", kurt, tt.wantKurtosis)
+		})
+	}
+}
+
+func TestPopulationMomentsEdgeCases(t *testing.T) {
+	tests := map[string][]float64{
+		"leer":     nil,
+		"konstant": {3, 3, 3, 3},
+	}
+	for name, data := range tests {
+		t.Run(name, func(t *testing.T) {
+			skew, kurt := PopulationMoments(data)
+			if !math.IsNaN(skew) || !math.IsNaN(kurt) {
+				t.Errorf("got (%v, %v), want NaN, NaN", skew, kurt)
+			}
+		})
+	}
+}
+
 func TestDescribeDoesNotModifyInput(t *testing.T) {
 	data := []float64{5, 1, 4, 2, 3}
 	Describe(data)
@@ -163,5 +198,73 @@ func assertNaN(t *testing.T, name string, got float64) {
 	t.Helper()
 	if !math.IsNaN(got) {
 		t.Errorf("%s = %v, want NaN", name, got)
+	}
+}
+
+func TestMomentBootstrapDeterministicAndDefined(t *testing.T) {
+	values := []float64{1, 2, 2, 3, 3, 3, 4, 4, 5, 9}
+	a := MomentBootstrap(values, DefaultMomentBootstrapReps, 42)
+	b := MomentBootstrap(values, DefaultMomentBootstrapReps, 42)
+	if len(a) != DefaultMomentBootstrapReps {
+		t.Fatalf("got %d replicates, want %d", len(a), DefaultMomentBootstrapReps)
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			t.Fatalf("same seed produced different cloud at index %d", i)
+		}
+	}
+}
+
+func TestMomentBootstrapCentredOnEmpiricalPoint(t *testing.T) {
+	values := []float64{1, 2, 2, 3, 3, 3, 4, 4, 5, 9, 1, 2, 7, 3, 2}
+	skew, kurt := PopulationMoments(values)
+	cloud := MomentBootstrap(values, DefaultMomentBootstrapReps, 7)
+	var meanK float64
+	for _, p := range cloud {
+		meanK += p.Kurtosis
+	}
+	meanK /= float64(len(cloud))
+	if math.Abs(meanK-kurt) > 0.5*kurt {
+		t.Errorf("bootstrap kurtosis mean %.3f too far from empirical %.3f", meanK, kurt)
+	}
+	if math.Abs(cloud[0].SkewSq-skew*skew) > 25 {
+		t.Errorf("skew² replicate %.3f implausible for empirical skew %.3f", cloud[0].SkewSq, skew)
+	}
+}
+
+func TestMomentBootstrapDropsUndefinedReplicates(t *testing.T) {
+	if got := MomentBootstrap([]float64{3, 3, 3, 3}, 10, 1); len(got) != 0 {
+		t.Errorf("constant data should yield no replicates, got %d", len(got))
+	}
+	if got := MomentBootstrap(nil, 10, 1); got != nil {
+		t.Errorf("empty data should yield nil, got %v", got)
+	}
+}
+
+func TestCullenFreyEmpiricalPointAndCloud(t *testing.T) {
+	values := []float64{1, 2, 2, 3, 3, 3, 4, 4, 5, 9, 1, 2, 7, 3, 2}
+	res, ok := CullenFreyWithCloud(values, DefaultMomentBootstrapReps, 7)
+	if !ok {
+		t.Fatal("empirical point should be defined")
+	}
+	skew, kurt := PopulationMoments(values)
+	if res.Point.SkewSq != skew*skew || res.Point.Kurtosis != kurt {
+		t.Errorf("point = %+v, want skew²=%v kurt=%v", res.Point, skew*skew, kurt)
+	}
+	if len(res.Cloud) != DefaultMomentBootstrapReps {
+		t.Errorf("cloud has %d replicates, want %d", len(res.Cloud), DefaultMomentBootstrapReps)
+	}
+}
+
+func TestCullenFreyEmpiricalIgnoresNonFiniteValues(t *testing.T) {
+	clean := []float64{1, 2, 4, 8, 16}
+	dirty := []float64{1, math.NaN(), 2, math.Inf(1), 4, 8, 16}
+	want, _ := CullenFreyWithCloud(clean, 50, 3)
+	got, ok := CullenFreyWithCloud(dirty, 50, 3)
+	if !ok || got.Point != want.Point {
+		t.Errorf("non-finite values changed the point: got %+v ok=%v, want %+v", got.Point, ok, want.Point)
+	}
+	if _, ok := CullenFreyWithCloud([]float64{5, 5, 5}, 50, 3); ok {
+		t.Error("constant data should report an undefined point")
 	}
 }

@@ -148,6 +148,34 @@ func Describe(values []float64) Summary {
 	return s
 }
 
+// PopulationMoments liefert die Populationsschätzer Schiefe g1 = m3/m2^1.5 und
+// Pearson-Kurtosis b2 = m4/m2² (Normalverteilung ergibt 3). Sie sind konsistent mit den
+// theoretischen Momentverhältnissen, die im Cullen-Frey-Diagramm verglichen werden.
+// Bei n = 0 oder konstanten Daten sind beide Werte NaN.
+func PopulationMoments(values []float64) (skewness, kurtosis float64) {
+	nan := math.NaN()
+	n := float64(len(values))
+	if len(values) == 0 {
+		return nan, nan
+	}
+	mean := stat.Mean(values, nil)
+	var m2, m3, m4 float64
+	for _, v := range values {
+		d := v - mean
+		d2 := d * d
+		m2 += d2
+		m3 += d2 * d
+		m4 += d2 * d2
+	}
+	m2 /= n
+	m3 /= n
+	m4 /= n
+	if m2 == 0 {
+		return nan, nan
+	}
+	return m3 / math.Pow(m2, 1.5), m4 / (m2 * m2)
+}
+
 // quantileSorted berechnet das p-Quantil aus sortierten Daten durch lineare Interpolation (Typ 7, wie NumPy und R).
 // Dieselbe Definition nutzt internal/plot für die Q-Q-Daten.
 func quantileSorted(sorted []float64, p float64) float64 {

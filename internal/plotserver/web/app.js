@@ -27,6 +27,8 @@ const state = {
   pdf: null,
   cdf: null,
   qq: [],
+  cf: null,
+  cfFocus: null,
   summaryRows: [],
   descriptiveBuilt: false,
   hidden: new Set(),
@@ -155,13 +157,18 @@ function renderQQ(payload) {
   const container = document.querySelector("#qq-charts");
 
   if (state.qq.length === 0) {
+    // Das Modell mit der kleinsten KS-Statistik ist standardmäßig aufgeklappt.
+    const best = payload.models.reduce((a, b) =>
+      (b.metrics.ks ?? Infinity) < (a.metrics.ks ?? Infinity) ? b : a);
     for (const model of payload.models) {
-      const section = document.createElement("section");
-      const heading = document.createElement("h3");
+      const section = document.createElement("details");
+      const summary = document.createElement("summary");
       const element = document.createElement("div");
 
-      heading.textContent = model.name;
-      section.append(heading, element);
+      summary.textContent = model.name;
+      element.className = "chart";
+      section.append(summary, element);
+      section.open = model === best;
       container.append(section);
       state.qq.push({ name: model.name, section, element, chart: null });
     }
@@ -184,6 +191,207 @@ function renderQQ(payload) {
     }
     entry.chart = makeChart(entry.element, model.qq.x, curves, "Empirisches Quantil");
   });
+}
+
+// Cullen-Frey: Familien mit Parent (z. B. Exponential auf Gamma) liegen auf der Kurve ihres Parents
+// und werden daher nicht zusätzlich gezeichnet. Die Familienkurven hängen nicht von Klassen oder KDE ab,
+// daher wird das Diagramm nur einmal erzeugt.
+const CF_REGION_ALPHA = 0.12;
+const CF_DIM_ALPHA = 0.2;
+
+// Eigene Palette mit 19 Farben, eine je Form (Familien inklusive Spezialfälle), damit keine Farbe doppelt belegt ist.
+const CF_PALETTE = [
+  "#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#008080", "#9a6324", "#f032e6",
+  "#808000", "#000075", "#800000", "#469990", "#a9a9a9", "#b8860b", "#2f4f4f",
+  "#ff69b4", "#7fdbff", "#5c3c92", "#c0c000",
+];
+
+// CF_VIEW ist der Standardausschnitt. Er wird nur erweitert, wenn der empirische Punkt oder die
+// Bootstrap-Wolke darüber liegen. Familienkurven außerhalb des Ausschnitts werden abgeschnitten,
+// damit extreme Verteilungen (z. B. LogNormal mit Kurtosis 1e10) die Skala nicht zerstören.
+const CF_VIEW = { xMax: 4, yMax: 10 };
+
+function cfQuantile(values, q) {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
+}
+
+// Kurtosis ist für jede Verteilung mindestens 1, daher beginnt die Y-Achse dort.
+function cfBounds(empirical) {
+  let xMax = CF_VIEW.xMax;
+  let yMax = CF_VIEW.yMax;
+  if (empirical) {
+    xMax = Math.max(xMax, empirical.skew_sq, cfQuantile(empirical.cloud.x, 0.99));
+    yMax = Math.max(yMax, empirical.kurtosis, cfQuantile(empirical.cloud.y, 0.99));
+  }
+  return { xMax: xMax * 1.05, yMin: 1, yMax: yMax * 1.05 };
+}
+
+// drawCullenFreyLayer zeichnet Kurven, Flächen, Punkte und die Bootstrap-Wolke direkt auf den uPlot-Canvas,
+// weil die Formen verschiedene X-Werte haben und uPlot nur ein gemeinsames X-Array unterstützt.
+function drawCullenFreyLayer(u, shapes, colors, empirical) {
+  const ctx = u.ctx;
+  const pr = window.devicePixelRatio || 1;
+  const px = v => u.valToPos(v, "x", true);
+  const py = v => u.valToPos(v, "y", true);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(u.bbox.left, u.bbox.top, u.bbox.width, u.bbox.height);
+  ctx.clip();
+  // Die hervorgehobene Familie wird zuletzt gezeichnet, nicht hervorgehobene Formen werden blass dargestellt.
+  const focus = state.cfFocus;
+  const ordered = [...shapes].sort((a, b) => (a.family === focus) - (b.family === focus));
+  for (const shape of ordered) {
+    const focused = shape.family === focus;
+    const color = colors.get(shape.family);
+    const xs = shape.curve.x;
+    const ys = shape.curve.y;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = (focused ? 3 : 2) * pr;
+    ctx.globalAlpha = focus !== null && !focused ? CF_DIM_ALPHA : 1;
+
+    if (shape.kind === "point") {
+      ctx.beginPath();
+      ctx.arc(px(xs[0]), py(ys[0]), (focused ? 7 : 5) * pr, 0, 2 * Math.PI);
+      ctx.fill();
+      continue;
+    }
+
+    ctx.beginPath();
+    xs.forEach((x, i) => (i === 0 ? ctx.moveTo(px(x), py(ys[i])) : ctx.lineTo(px(x), py(ys[i]))));
+    if (shape.kind === "region") {
+      ctx.closePath();
+      if (focused) {
+        ctx.globalAlpha = CF_REGION_ALPHA;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.setLineDash([6 * pr, 4 * pr]);
+    } else {
+      ctx.setLineDash([]);
+    }
+    ctx.stroke();
+  }
+
+  ctx.globalAlpha = 1;
+  if (empirical) {
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(0, 0, 0, 0.15)";
+    const { x, y } = empirical.cloud;
+    for (let i = 0; i < x.length; i++) {
+      ctx.fillRect(px(x[i]) - pr, py(y[i]) - pr, 2 * pr, 2 * pr);
+    }
+    ctx.beginPath();
+    ctx.fillStyle = "#000000";
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2 * pr;
+    ctx.arc(px(empirical.skew_sq), py(empirical.kurtosis), 6 * pr, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// setCFFocus hebt eine Familie hervor; ein erneuter Klick auf dieselbe Familie hebt die Auswahl auf.
+function setCFFocus(family) {
+  state.cfFocus = state.cfFocus === family ? null : family;
+  const legend = document.querySelector("#cf-legend");
+  legend.classList.toggle("has-focus", state.cfFocus !== null);
+  for (const button of legend.querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.family === state.cfFocus));
+  }
+  state.cf.redraw();
+}
+
+// cfNearest liefert die count Formen, deren Kurve dem empirischen Punkt am nächsten liegt (Abstand im Ausschnitt normiert).
+function cfNearest(shapes, empirical, count) {
+  if (!empirical) return [];
+  const distance = shape => {
+    let best = Infinity;
+    shape.curve.x.forEach((x, i) => {
+      const d = Math.hypot((x - empirical.skew_sq) / CF_VIEW.xMax, (shape.curve.y[i] - empirical.kurtosis) / CF_VIEW.yMax);
+      if (d < best) best = d;
+    });
+    return best;
+  };
+  return shapes
+    .map(shape => ({ family: shape.family, d: distance(shape) }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, count)
+    .map(entry => entry.family);
+}
+
+function renderCullenFreyLegend(drawn, colors, nested, empirical, nearest) {
+  const legend = document.querySelector("#cf-legend");
+  legend.replaceChildren(...drawn.map(shape => {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.family = shape.family;
+    if (shape.parent) button.title = `Spezialfall von ${shape.parent}`;
+    button.setAttribute("aria-pressed", "false");
+    button.addEventListener("click", () => setCFFocus(shape.family));
+    const swatch = document.createElement("span");
+    swatch.className = "swatch";
+    swatch.style.background = colors.get(shape.family);
+    button.append(swatch, shape.family);
+    item.append(button);
+    return item;
+  }));
+
+  const notes = [];
+  if (empirical) {
+    notes.push(`Empirischer Punkt: Schiefe² = ${formatNumber(empirical.skew_sq)}, Kurtosis = ${formatNumber(empirical.kurtosis)}`);
+    notes.push(`Am nächsten: ${nearest.join(", ")}`);
+  } else {
+    notes.push("Empirischer Punkt nicht definiert (z. B. konstante Daten)");
+  }
+  notes.push(...nested.map(shape => `${shape.family} liegt auf der Kurve von ${shape.parent}`));
+  document.querySelector("#cf-info").textContent = notes.join(" · ");
+}
+
+function renderCullenFrey(payload) {
+  const section = document.querySelector("#cf-chart").closest("section");
+  section.hidden = !payload.cullen_frey;
+  if (!payload.cullen_frey || state.cf) return;
+
+  const cf = payload.cullen_frey;
+  const drawn = cf.shapes;
+  const nested = cf.shapes.filter(shape => shape.parent);
+  const colors = new Map(drawn.map((shape, i) => [shape.family, CF_PALETTE[i % CF_PALETTE.length]]));
+  const bounds = cfBounds(cf.empirical);
+  const element = document.querySelector("#cf-chart");
+
+  const opts = {
+    width: element.clientWidth || 800,
+    height: 320,
+    scales: {
+      x: { time: false, range: [0, bounds.xMax] },
+      y: { time: false, range: [bounds.yMin, bounds.yMax] },
+    },
+    axes: [
+      { label: "Schiefe²" },
+      { label: "Kurtosis (Pearson, Normal = 3)" },
+    ],
+    series: [{}, { show: false }],
+    legend: { show: false },
+    hooks: {
+      draw: [u => drawCullenFreyLayer(u, drawn, colors, cf.empirical)],
+    },
+  };
+
+  state.cf = new uPlot(opts, [[0, 1], [0, 1]], element);
+  renderCullenFreyLegend(drawn, colors, nested, cf.empirical, cfNearest(cf.shapes, cf.empirical, 3));
+
+  new ResizeObserver(() => {
+    const width = element.clientWidth;
+    if (width > 0 && width !== state.cf.width) {
+      state.cf.setSize({ width, height: 320 });
+    }
+  }).observe(element);
 }
 
 // setModelVisible blendet ein Modell in allen Diagrammen ein oder aus, ohne die Diagramme neu zu erzeugen.
@@ -360,6 +568,7 @@ async function update(bins, kde) {
   renderPDF(payload);
   renderCDF(payload);
   renderQQ(payload);
+  renderCullenFrey(payload);
   renderBinsControls(payload, bins);
   renderKDEControls(payload, kde);
   renderSilverman(payload);

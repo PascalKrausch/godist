@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
+	"sync"
 
 	"github.com/PascalKrausch/godist/internal/stats"
 	"github.com/PascalKrausch/godist/pkg/distribution"
@@ -82,6 +84,29 @@ type ModelPlot struct {
 	QQ Series `json:"qq"`
 }
 
+// CFShapePlot ist eine Familienkurve, Fläche oder ein Punkt im Cullen-Frey-Diagramm.
+// Kind ist "line", "region" oder "point". Parent nennt die Familie, deren Kurve diese Form enthält (sonst leer).
+// Curve: X = Schiefe², Y = Pearson-Kurtosis.
+type CFShapePlot struct {
+	Family string `json:"family"`
+	Kind   string `json:"kind"`
+	Parent string `json:"parent"`
+	Curve  Series `json:"curve"`
+}
+
+// CFEmpirical ist der Stichprobenpunkt mit seiner Bootstrap-Wolke. Cloud: X = Schiefe², Y = Kurtosis.
+type CFEmpirical struct {
+	SkewSq   float64 `json:"skew_sq"`
+	Kurtosis float64 `json:"kurtosis"`
+	Cloud    Series  `json:"cloud"`
+}
+
+// CullenFrey enthält alle Daten des Cullen-Frey-Diagramms. Empirical ist null, wenn der Punkt nicht definiert ist.
+type CullenFrey struct {
+	Shapes    []CFShapePlot `json:"shapes"`
+	Empirical *CFEmpirical  `json:"empirical"`
+}
+
 // Payload ist alle Daten, die das Dashboard benötigt.
 // Grid ist das gemeinsame X-Gitter; Histogram.GridDensity, ECDF und die Modellkurven haben dieselbe Länge.
 type Payload struct {
@@ -93,6 +118,7 @@ type Payload struct {
 	SilvermanTest *distribution.SilvermanTestResult `json:"silverman_test,omitempty"`
 	ECDF          []float64                         `json:"ecdf"`
 	Models        []ModelPlot                       `json:"models"`
+	CullenFrey    *CullenFrey                       `json:"cullen_frey,omitempty"`
 }
 
 // MaxBins ist die größte zulässige Klassenanzahl des Histogramms.
@@ -145,7 +171,79 @@ func BuildPayloadWithBins(values []float64, models []Model, bins int, kdeFactor 
 			QQ:      NewQQ(sorted, m.Dist),
 		})
 	}
+	if !hasZeroInflatedModel(models) {
+		cf := buildCullenFrey(sorted)
+		payload.CullenFrey = &cf
+	}
 	return payload
+}
+
+// hasZeroInflatedModel erkennt Zero-Inflated-Kandidaten am Präfix "ZI-" (vgl. ZeroInflatedFitter.Name).
+func hasZeroInflatedModel(models []Model) bool {
+	for _, m := range models {
+		if strings.HasPrefix(m.Name, "ZI-") {
+			return true
+		}
+	}
+	return false
+}
+
+// cullenFreySeed hält die Bootstrap-Wolke zwischen Anfragen reproduzierbar.
+const cullenFreySeed = 1
+
+// cullenFreyShapeCache enthält die Familienkurven. Sie hängen nicht von den Daten ab und sind teuer
+// (Quadratur), daher werden sie einmal berechnet.
+var cullenFreyShapeCache = sync.OnceValue(func() []CFShapePlot {
+	shapes := distribution.CullenFreyShapes()
+	out := make([]CFShapePlot, 0, len(shapes))
+	for _, s := range shapes {
+		curve := Series{X: make([]float64, 0, len(s.Points)), Y: make([]float64, 0, len(s.Points))}
+		for _, p := range s.Points {
+			curve.X = append(curve.X, p.SkewSq)
+			curve.Y = append(curve.Y, p.Kurtosis)
+		}
+		out = append(out, CFShapePlot{Family: s.Family, Kind: cfKindName(s.Kind), Parent: s.Parent, Curve: curve})
+	}
+	return out
+})
+
+// cfBaseShapes liefert die Basisfamilien ohne Zero-Inflated-Formen.
+func cfBaseShapes() []CFShapePlot {
+	all := cullenFreyShapeCache()
+	out := make([]CFShapePlot, 0, len(all))
+	for _, s := range all {
+		if !strings.HasPrefix(s.Family, "ZI-") {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func cfKindName(k distribution.CFKind) string {
+	switch k {
+	case distribution.CFKindLine:
+		return "line"
+	case distribution.CFKindRegion:
+		return "region"
+	default:
+		return "point"
+	}
+}
+
+// buildCullenFrey liefert Familienkurven und den empirischen Punkt mit Bootstrap-Wolke für die bereinigten Werte.
+func buildCullenFrey(values []float64) CullenFrey {
+	cf := CullenFrey{Shapes: cfBaseShapes()}
+	emp, ok := stats.CullenFreyWithCloud(values, stats.DefaultMomentBootstrapReps, cullenFreySeed)
+	if !ok {
+		return cf
+	}
+	cloud := Series{X: make([]float64, 0, len(emp.Cloud)), Y: make([]float64, 0, len(emp.Cloud))}
+	for _, p := range emp.Cloud {
+		cloud.X = append(cloud.X, p.SkewSq)
+		cloud.Y = append(cloud.Y, p.Kurtosis)
+	}
+	cf.Empirical = &CFEmpirical{SkewSq: emp.Point.SkewSq, Kurtosis: emp.Point.Kurtosis, Cloud: cloud}
+	return cf
 }
 
 // FreedmanDiaconisBins wählt die Klassenanzahl nach der Freedman-Diaconis-Regel.

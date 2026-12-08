@@ -19,86 +19,98 @@
   </header>
 
   <main>
-    <section class="panel controls">
-      <div>
-        <h2>Modelle</h2>
-        <div id="model-toggles" class="toggles"></div>
-      </div>
-      <div>
-        <h2>Histogramm</h2>
-        <label>
-          Klassen
-          <input id="bins-input" type="number" min="1" max="500" step="1">
-        </label>
-        <button id="bins-auto" type="button">Automatisch</button>
-        <span id="bins-info"></span>
-      </div>
-      <div>
-        <h2>KDE</h2>
-        <label>
-          Glättung (× Silverman)
-          <input id="kde-input" type="number" min="0.05" max="20" step="0.1" placeholder="auto">
-        </label>
-        <button id="kde-auto" type="button">Automatisch</button>
-        <span id="kde-info"></span>
-        <p id="silverman-info" role="status"></p>
-      </div>
-    </section>
+    <div class="col">
+      <section class="panel controls">
+        <div>
+          <h2>Modelle</h2>
+          <div id="model-toggles" class="toggles"></div>
+        </div>
+        <div>
+          <h2>Histogramm</h2>
+          <label>
+            Klassen
+            <input id="bins-input" type="number" min="1" max="500" step="1">
+          </label>
+          <button id="bins-auto" type="button">Automatisch</button>
+          <span id="bins-info"></span>
+        </div>
+        <div>
+          <h2>KDE</h2>
+          <label>
+            Glättung (× Silverman)
+            <input id="kde-input" type="number" min="0.05" max="20" step="0.1" placeholder="auto">
+          </label>
+          <button id="kde-auto" type="button">Automatisch</button>
+          <span id="kde-info"></span>
+          <p id="silverman-info" role="status"></p>
+        </div>
+      </section>
 
-    <section class="panel">
-      <h2>PDF · Dichtefunktion</h2>
-      <p>Histogramm und angepasste Verteilungen</p>
-      <div id="pdf-chart" class="chart"></div>
-    </section>
+      <section class="panel">
+        <h2>PDF · Dichtefunktion</h2>
+        <p>Histogramm und angepasste Verteilungen</p>
+        <div id="pdf-chart" class="chart"></div>
+      </section>
 
-    <section class="panel">
-      <h2>CDF · Verteilungsfunktion</h2>
-      <p>Empirische und theoretische Verteilungsfunktionen</p>
-      <div id="cdf-chart" class="chart"></div>
-    </section>
+      <section class="panel">
+        <h2>CDF · Verteilungsfunktion</h2>
+        <p>Empirische und theoretische Verteilungsfunktionen</p>
+        <div id="cdf-chart" class="chart"></div>
+      </section>
+    </div>
 
-    <section class="panel">
-      <h2>Q-Q-Plots</h2>
-      <p>Theoretische gegen empirische Quantile</p>
-      <div id="qq-charts" class="qq-grid"></div>
-    </section>
+    <div class="col">
+      <section class="panel">
+        <h2>Q-Q-Plots</h2>
+        <p>Theoretische gegen empirische Quantile – pro Modell einklappbar</p>
+        <div id="qq-charts" class="qq-grid"></div>
+      </section>
 
-    <section class="panel">
-      <h2>Parameter und Gütemaße</h2>
-      <p>Geschätzte Parameter sowie AIC, BIC, KS-Statistik, RMSE und Fit-Dauer je Modell</p>
-      <div class="table-wrap">
-        <table id="summary-table">
-          <thead>
-            <tr>
-              <th>Modell</th>
-              <th>Parameter</th>
-              <th class="num">AIC</th>
-              <th class="num">BIC</th>
-              <th class="num">KS</th>
-              <th class="num">RMSE</th>
-              <th class="num">Runtime [ms]</th>
-            </tr>
-          </thead>
-          <tbody id="summary-body"></tbody>
-        </table>
-      </div>
-    </section>
+      <section class="panel">
+        <h2>Cullen-Frey-Diagramm</h2>
+        <p>Schiefe² gegen Kurtosis. Klick auf eine Familie hebt sie hervor (erneuter Klick hebt auf). Bootstrap-Wolke: 500 Replikate, nichtparametrisch</p>
+        <div id="cf-chart" class="chart"></div>
+        <ul id="cf-legend" class="cf-legend"></ul>
+        <p id="cf-info" role="status"></p>
+      </section>
 
-    <section class="panel">
-      <h2>Deskriptive Statistik</h2>
-      <p>Kennzahlen der verwendeten Stichprobe</p>
-      <div class="table-wrap">
-        <table id="descriptive-table">
-          <thead>
-            <tr>
-              <th>Kennzahl</th>
-              <th class="num">Wert</th>
-            </tr>
-          </thead>
-          <tbody id="descriptive-body"></tbody>
-        </table>
-      </div>
-    </section>
+      <section class="panel">
+        <h2>Parameter und Gütemaße</h2>
+        <p>Geschätzte Parameter sowie AIC, BIC, KS-Statistik, RMSE und Fit-Dauer je Modell</p>
+        <div class="table-wrap">
+          <table id="summary-table">
+            <thead>
+              <tr>
+                <th>Modell</th>
+                <th>Parameter</th>
+                <th class="num">AIC</th>
+                <th class="num">BIC</th>
+                <th class="num">KS</th>
+                <th class="num">RMSE</th>
+                <th class="num">Runtime [ms]</th>
+              </tr>
+            </thead>
+            <tbody id="summary-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Deskriptive Statistik</h2>
+        <p>Kennzahlen der verwendeten Stichprobe</p>
+        <div class="table-wrap">
+          <table id="descriptive-table">
+            <thead>
+              <tr>
+                <th>Kennzahl</th>
+                <th class="num">Wert</th>
+              </tr>
+            </thead>
+            <tbody id="descriptive-body"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
 
     <p id="error" role="alert"></p>
   </main>

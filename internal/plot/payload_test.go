@@ -3,6 +3,7 @@ package plot
 import (
 	"encoding/json"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/PascalKrausch/godist/pkg/distribution"
@@ -256,5 +257,56 @@ func TestBuildPayloadConstantAndEmptyData(t *testing.T) {
 	empty := BuildPayload(nil, models)
 	if empty.SampleSize != 0 || len(empty.Models) != 0 {
 		t.Errorf("empty data payload = %+v, want sample size 0 and no model curves", empty)
+	}
+}
+
+func TestBuildPayloadCullenFreyHiddenWithZeroInflatedModels(t *testing.T) {
+	data := []float64{0, 0, 1, 2, 2, 3, 4, 5, 9, 0}
+	base := BuildPayload(data, nil)
+	if base.CullenFrey == nil {
+		t.Fatal("without zero-inflated models the cullen-frey payload should be present")
+	}
+	for _, s := range base.CullenFrey.Shapes {
+		if strings.HasPrefix(s.Family, "ZI-") {
+			t.Errorf("zero-inflated family %s should not be in the cullen-frey payload", s.Family)
+		}
+	}
+	zi := []Model{{Name: "ZI-Exponential", Dist: stubDist{
+		pdf:      func(x float64) float64 { return 1 },
+		cdf:      func(x float64) float64 { return 0.5 },
+		quantile: func(p float64) float64 { return p },
+	}}}
+	if withZI := BuildPayload(data, zi); withZI.CullenFrey != nil {
+		t.Error("with zero-inflated models the cullen-frey payload should be omitted")
+	}
+}
+
+func TestBuildPayloadCullenFreyShapesAndEmpiricalCloud(t *testing.T) {
+	payload := BuildPayload([]float64{1, 2, 2, 3, 3, 3, 4, 4, 5, 9}, nil)
+	if payload.CullenFrey == nil {
+		t.Fatal("cullen-frey payload missing")
+	}
+	cf := *payload.CullenFrey
+	if len(cf.Shapes) == 0 {
+		t.Fatal("cullen-frey payload has no shapes")
+	}
+	for _, s := range cf.Shapes {
+		if s.Kind == "region" && len(s.Curve.X) < 3 {
+			t.Errorf("region %s has %d vertices, want a polygon", s.Family, len(s.Curve.X))
+		}
+	}
+	if cf.Empirical == nil {
+		t.Fatal("empirical point should be present for non-constant data")
+	}
+	if len(cf.Empirical.Cloud.X) != 500 || len(cf.Empirical.Cloud.X) != len(cf.Empirical.Cloud.Y) {
+		t.Errorf("cloud size = %d, want 500 with matching Y", len(cf.Empirical.Cloud.X))
+	}
+
+	constant := BuildPayload([]float64{2, 2, 2}, nil)
+	if constant.CullenFrey.Empirical != nil {
+		t.Error("constant data should have no empirical point")
+	}
+	if _, err := json.Marshal(constant); err != nil {
+		t.Errorf("payload with undefined empirical point should marshal: %v", err)
 	}
 }

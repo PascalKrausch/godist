@@ -32,7 +32,19 @@ main {
   margin: auto;
   padding: 1.5rem;
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1.5rem;
+}
+
+.col {
+  min-width: 0;
+  display: grid;
+  gap: 1.5rem;
+  align-content: start;
+}
+
+#error {
+  grid-column: 1 / -1;
 }
 
 .panel {
@@ -53,8 +65,20 @@ main {
   gap: 1rem;
 }
 
-.qq-grid > section {
+.qq-grid > details {
   min-width: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #8885;
+  border-radius: 8px;
+}
+
+.qq-grid summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.qq-grid details[open] summary {
+  margin-bottom: 0.5rem;
 }
 
 .controls {
@@ -119,6 +143,12 @@ main {
   color: #d44;
 }
 
+@media (max-width: 1000px) {
+  main {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 600px) {
   header {
     padding: 1rem;
@@ -127,4 +157,46 @@ main {
   main {
     padding: 0.75rem;
   }
+}
+
+.cf-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cf-legend li button {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.cf-legend li button:hover {
+  border-color: #cccccc;
+}
+
+.cf-legend li button[aria-pressed="true"] {
+  border-color: currentColor;
+  font-weight: 600;
+}
+
+.cf-legend.has-focus li button:not([aria-pressed="true"]) {
+  opacity: 0.45;
+}
+
+.cf-legend .swatch {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin-right: 0.35em;
+  border-radius: 2px;
 }
