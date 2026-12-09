@@ -16,17 +16,22 @@ import (
 
 // FitRow enthält die Kennzahlen und Parameter eines angepassten Modells.
 type FitRow struct {
-	Name        string             `json:"name"`
-	Params      map[string]float64 `json:"params"`
-	AIC         float64            `json:"aic"`
-	DeltaAIC    float64            `json:"delta_aic"`
-	BIC         float64            `json:"bic"`
-	KSStatistic float64            `json:"ks_statistic"`
-	RMSE        float64            `json:"rmse"`
+	Name     string             `json:"name"`
+	Params   map[string]float64 `json:"params"`
+	AIC      float64            `json:"aic"`
+	DeltaAIC float64            `json:"delta_aic"`
+	// AkaikeWeight ist die relative Modellunterstützung innerhalb der verglichenen Kandidaten;
+	// die Gewichte summieren sich über alle Modelle zu 1.
+	AkaikeWeight float64 `json:"akaike_weight"`
+	BIC          float64 `json:"bic"`
+	KSStatistic  float64 `json:"ks_statistic"`
+	RMSE         float64 `json:"rmse"`
 	// DurationMs ist die Walltime des Fits in Millisekunden; 0, wenn nicht gemessen.
 	DurationMs float64 `json:"duration_ms,omitempty"`
 	// Bootstrap enthält die Bootstrap-Auswertung; nil, wenn keine Wiederholungen liefen.
 	Bootstrap *distribution.BootstrapResult `json:"bootstrap,omitempty"`
+	// CV enthält die Cross-Validation; nil, wenn keine Folds liefen.
+	CV *distribution.CVResult `json:"cv,omitempty"`
 }
 
 // JSONSchemaVersion ist die Version des JSON-Vertrags (docs/json.schema.json).
@@ -83,6 +88,7 @@ func BuildFitReport(results []distribution.FitResult, failures []distribution.Fi
 			RMSE:        result.Metrics.RMSE,
 			DurationMs:  result.Metrics.Duration.Seconds() * 1000,
 			Bootstrap:   result.Bootstrap,
+			CV:          result.CV,
 		})
 	}
 
@@ -126,7 +132,7 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 		successful,
 		failed,
 	)
-	fmt.Fprintln(w, "Criterion:    AIC (lower is better)")
+	fmt.Fprintln(w, "Criterion:    AIC (lower is better); Weight: Akaike weight, relative to the compared models")
 	if report.TotalDurationMs > 0 {
 		fmt.Fprintf(w, "Runtime:      %s total (parallel)\n", formatRuntime(report.TotalDurationMs))
 	}
@@ -157,6 +163,7 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 			formatParams(model.Params),
 			fmt.Sprintf("%.2f", model.AIC),
 			fmt.Sprintf("%.2f", model.DeltaAIC),
+			fmt.Sprintf("%.3f", model.AkaikeWeight),
 			fmt.Sprintf("%.2f", model.BIC),
 			fmt.Sprintf("%.4f", model.KSStatistic),
 			fmt.Sprintf("%.4f", model.RMSE),
@@ -172,6 +179,7 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 		"Parameters",
 		"AIC",
 		"Delta AIC",
+		"Weight",
 		"BIC",
 		"KS",
 		"RMSE",
@@ -179,6 +187,7 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 	}, tableRows)
 
 	writeBootstrapSection(w, report.Models)
+	writeCVSection(w, report.Models)
 
 	if len(report.Failures) > 0 {
 		fmt.Fprintln(w)
@@ -244,14 +253,58 @@ func writeBootstrapSection(w io.Writer, models []FitRow) {
 	fmt.Fprintln(w)
 }
 
+// writeCVSection gibt die Cross-Validation der Modelle aus, für die Folds
+// liefen. Der mittlere prädiktive Log-Score ist ein Out-of-Sample-Kriterium
+// (höher ist besser) und ergänzt die AIC-Rangfolge, ersetzt sie aber nicht.
+func writeCVSection(w io.Writer, models []FitRow) {
+	type entry struct {
+		model FitRow
+		cv    *distribution.CVResult
+	}
+	var entries []entry
+	for _, m := range models {
+		if m.CV != nil {
+			entries = append(entries, entry{model: m, cv: m.CV})
+		}
+	}
+	if len(entries) == 0 {
+		return
+	}
+
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Cross-validation (%d folds x %d repeats, mean predictive log-score, higher is better)\n", entries[0].cv.Folds, entries[0].cv.Repeats)
+	fmt.Fprintln(w, "----------------")
+	for _, e := range entries {
+		c := e.cv
+		fmt.Fprintf(w, "%s: %d/%d scored", e.model.Name, c.Scored, c.Requested)
+		if c.MeanLogScore != nil {
+			fmt.Fprintf(w, ", mean %.4f", *c.MeanLogScore)
+			if c.SDLogScore != nil {
+				fmt.Fprintf(w, " ± %.4f", *c.SDLogScore)
+			}
+		}
+		if c.Failed > 0 {
+			fmt.Fprintf(w, ", %d fit failed", c.Failed)
+		}
+		if c.OutOfSupport > 0 {
+			fmt.Fprintf(w, ", %d out of support", c.OutOfSupport)
+		}
+		if c.DurationMs > 0 {
+			fmt.Fprintf(w, " (%s)", formatRuntime(c.DurationMs))
+		}
+		fmt.Fprintln(w)
+	}
+	fmt.Fprintln(w)
+}
+
 // percentLabel formatiert das Konfidenzniveau als Prozentzahl, z. B. "95%".
 func percentLabel(level float64) string {
 	return fmt.Sprintf("%.0f%%", level*100)
 }
 
 // WriteSummary schreibt das Ergebnis des Einzelmodells (bestes Modell) als Zusammenfassung.
-// bootstrap, dip und silverman dürfen nil sein, wenn die jeweiligen Tests nicht liefen.
-func WriteSummary(w io.Writer, dist distribution.ContinuousDistribution, metrics distribution.FitMetrics, column string, descriptive stats.Summary, discarded int, bootstrap *distribution.BootstrapResult, dip *DipReport, silverman *SilvermanReport) {
+// bootstrap, cv, dip und silverman dürfen nil sein, wenn die jeweiligen Tests nicht liefen.
+func WriteSummary(w io.Writer, dist distribution.ContinuousDistribution, metrics distribution.FitMetrics, column string, descriptive stats.Summary, discarded int, bootstrap *distribution.BootstrapResult, cv *distribution.CVResult, dip *DipReport, silverman *SilvermanReport) {
 	fmt.Fprintln(w, "=== GODIST FITTER ERGEBNIS ===")
 	if column != "" {
 		fmt.Fprintf(w, "Spalte:         %s\n", column)
@@ -270,10 +323,32 @@ func WriteSummary(w io.Writer, dist distribution.ContinuousDistribution, metrics
 	if bootstrap != nil {
 		writeBootstrapBlock(w, bootstrap)
 	}
+	if cv != nil {
+		writeCVBlock(w, cv)
+	}
 	fmt.Fprintln(w)
 	writeDescriptive(w, descriptive)
 	writeDipSection(w, dip)
 	writeSilvermanSection(w, silverman)
+}
+
+// writeCVBlock gibt die Cross-Validation eines einzelnen Modells aus.
+func writeCVBlock(w io.Writer, c *distribution.CVResult) {
+	fmt.Fprintf(w, "Cross-Validation (%d folds x %d repeats):\n", c.Folds, c.Repeats)
+	fmt.Fprintf(w, "  scored:      %d/%d", c.Scored, c.Requested)
+	if c.MeanLogScore != nil {
+		fmt.Fprintf(w, ", mean log-score %.4f", *c.MeanLogScore)
+		if c.SDLogScore != nil {
+			fmt.Fprintf(w, " ± %.4f", *c.SDLogScore)
+		}
+	}
+	fmt.Fprintln(w)
+	if c.Failed > 0 || c.OutOfSupport > 0 {
+		fmt.Fprintf(w, "  failed:      %d fit, %d out of support\n", c.Failed, c.OutOfSupport)
+	}
+	if c.DurationMs > 0 {
+		fmt.Fprintf(w, "  runtime:     %s\n", formatRuntime(c.DurationMs))
+	}
 }
 
 // writeBootstrapBlock gibt die Bootstrap-Konfidenzintervalle eines einzelnen Modells aus.
@@ -344,13 +419,43 @@ func prepareReport(report FitReport) FitReport {
 		bestAIC := report.Models[0].AIC
 		report.BestDistribution = report.Models[0].Name
 
+		aics := make([]float64, len(report.Models))
 		for i := range report.Models {
+			aics[i] = report.Models[i].AIC
 			report.Models[i].DeltaAIC =
 				report.Models[i].AIC - bestAIC
+		}
+		weights := akaikeWeights(aics)
+		for i := range report.Models {
+			report.Models[i].AkaikeWeight = weights[i]
 		}
 	}
 
 	return report
+}
+
+// akaikeWeights berechnet die Akaike-Gewichte w_i = exp(-Δ_i/2) / Σ_j exp(-Δ_j/2)
+// aus einer Menge von AIC-Werten. Die Eingabereihenfolge bleibt erhalten.
+func akaikeWeights(aics []float64) []float64 {
+	weights := make([]float64, len(aics))
+	if len(aics) == 0 {
+		return weights
+	}
+	minAIC := aics[0]
+	for _, aic := range aics {
+		if aic < minAIC {
+			minAIC = aic
+		}
+	}
+	sum := 0.0
+	for i, aic := range aics {
+		weights[i] = math.Exp(-(aic - minAIC) / 2)
+		sum += weights[i]
+	}
+	for i := range weights {
+		weights[i] /= sum
+	}
+	return weights
 }
 
 // discardedSuffix hängt bei verworfenen Eingaben einen Hinweis an die Beobachtungszahl an.

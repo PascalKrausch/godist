@@ -16,7 +16,9 @@ Der verbindliche Vertrag ist [`json.schema.json`](json.schema.json) (JSON Schema
 
 - `schema_version` ist immer vorhanden (aktuell `1`). Neue optionale Felder sind nicht-brechend; Umbenennungen oder Entfernungen erhöhen die Version.
 - `failures` ist immer vorhanden (ggf. leeres Array).
+- `models[].akaike_weight` ist die relative Modellunterstützung `exp(-ΔAIC/2) / Σ exp(-ΔAIC/2)` innerhalb der verglichenen Modelle; die Gewichte summieren sich zu 1. Die Werte hängen von der betrachteten Kandidatenmenge ab (`-include`/`-exclude` ändern sie). Ohne `-all` ist das einzelne Modell gewichtet mit 1.
 - `models[].bootstrap` ist optional und nur vorhanden, wenn `-bootstrap > 0` für dieses Modell lief (siehe [CLI.md, Bootstrap](CLI.md#bootstrap-konfidenzintervalle)). Es enthält `method` (`nonparametric` oder `parametric`), `requested`/`replicates`/`failed` (Anzahl Wiederholungen und Ausfälle), `level` (Konfidenzniveau), `seed` (für `-bootstrap-seed`), `duration_ms`, `params` (Array aus `name`, `mean`, `lo`, `hi`) und `metrics` (`aic`, `bic`, `ks`, `rmse` als `mean`/`lo`/`hi`).
+- `models[].cv` ist optional und nur vorhanden, wenn `-cv > 0` für dieses Modell lief (siehe [CLI.md, Cross-Validation](CLI.md#cross-validation-out-of-sample-log-score)). Es enthält `folds`, `repeats`, `requested` (= folds × repeats), `scored`/`failed`/`out_of_support` (bewertete, fehlgeschlagene und Trägerverletzungen), `seed` (für `-cv-seed`), optional `mean_log_score`/`sd_log_score` (mittlerer prädiktiver Log-Score über die bewerteten Folds, höher ist besser; fehlen, wenn kein Fold bewertbar war) und `duration_ms`.
 - `dip_test` ist optional und nur vorhanden, wenn `-dip` gesetzt war. Es enthält `dip` (Dip-Statistik, 0 bis 0.25), `p_value` (Monte-Carlo-p-Wert gegen Unimodalität), `simulations` und `seed` (für `-dip-seed`). Siehe [CLI.md, Dip-Test](CLI.md#dip-test).
 - `silverman_test` ist optional und nur vorhanden, wenn `-silverman` gesetzt war. Es enthält das getestete `modes` (k), `critical_bandwidth`, die Silverman-`reference_bandwidth`, deren `bandwidth_ratio`, den Bootstrap-`p_value`, `simulations` und `seed`. Die Nullhypothese lautet „höchstens k Modi“. Siehe [CLI.md, Silverman-Test](CLI.md#silverman-test-kritische-bandbreite).
 - Nicht berechenbare deskriptive Kennzahlen sind `null`.
@@ -62,6 +64,7 @@ Der verbindliche Vertrag ist [`json.schema.json`](json.schema.json) (JSON Schema
       "params": {"k": 2.5, "lambda": 1.2},
       "aic": 1234.5,
       "delta_aic": 0.0,
+      "akaike_weight": 0.62,
       "bic": 1240.2,
       "ks_statistic": 0.0234,
       "rmse": 0.0156,
@@ -105,12 +108,15 @@ type FitRow struct {
     Params      map[string]float64 `json:"params"`
     AIC         float64            `json:"aic"`
     DeltaAIC    float64            `json:"delta_aic"`
+    AkaikeWeight float64           `json:"akaike_weight"`
     BIC         float64            `json:"bic"`
     KSStatistic float64            `json:"ks_statistic"`
     RMSE        float64            `json:"rmse"`
     DurationMs  float64            `json:"duration_ms,omitempty"`
     // Optional; nil ohne -bootstrap. Typen siehe unten.
     Bootstrap   *BootstrapResult   `json:"bootstrap,omitempty"`
+    // Optional; nil ohne -cv. Typen siehe unten.
+    CV          *CVResult          `json:"cv,omitempty"`
 }
 
 type ParameterCI struct {
@@ -136,6 +142,19 @@ type BootstrapResult struct {
     DurationMs float64               `json:"duration_ms,omitempty"`
     Params     []ParameterCI         `json:"params"`
     Metrics    map[string]MetricCI   `json:"metrics"`
+}
+
+type CVResult struct {
+    Folds        int      `json:"folds"`
+    Repeats      int      `json:"repeats"`
+    Requested    int      `json:"requested"`
+    Scored       int      `json:"scored"`
+    Failed       int      `json:"failed"`
+    OutOfSupport int      `json:"out_of_support"`
+    Seed         uint64   `json:"seed"`
+    MeanLogScore *float64 `json:"mean_log_score,omitempty"`
+    SDLogScore   *float64 `json:"sd_log_score,omitempty"`
+    DurationMs   float64  `json:"duration_ms,omitempty"`
 }
 
 type DipTest struct {
@@ -255,16 +274,31 @@ interface BootstrapResult {
   metrics: Record<string, MetricCI>; // Schluessel: aic, bic, ks, rmse
 }
 
+interface CVResult {
+  folds: number;
+  repeats: number;
+  requested: number; // folds x repeats
+  scored: number;
+  failed: number;
+  out_of_support: number; // Holdout ausserhalb des Modelltraegers
+  seed: number;
+  mean_log_score?: number; // hoeher ist besser; fehlt ohne bewertete Folds
+  sd_log_score?: number;
+  duration_ms?: number;
+}
+
 interface FitRow {
   name: string;
   params: Record<string, number>;
   aic: number;
   delta_aic: number;
+  akaike_weight: number;
   bic: number;
   ks_statistic: number;
   rmse: number;
   duration_ms?: number;
   bootstrap?: BootstrapResult;
+  cv?: CVResult;
 }
 
 interface Failure {

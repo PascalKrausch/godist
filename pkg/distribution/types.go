@@ -30,6 +30,8 @@ type FitResult struct {
 	Metrics FitMetrics
 	// Bootstrap enthält die Bootstrap-Auswertung, falls für dieses Modell Wiederholungen liefen.
 	Bootstrap *BootstrapResult
+	// CV enthält die Cross-Validation, falls für dieses Modell Folds liefen.
+	CV *CVResult
 }
 
 // FitMetrics enthält verschiedene Metriken zur Bewertung der Güte eines Fits.

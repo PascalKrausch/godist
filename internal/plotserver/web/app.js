@@ -157,9 +157,9 @@ function renderQQ(payload) {
   const container = document.querySelector("#qq-charts");
 
   if (state.qq.length === 0) {
-    // Das Modell mit der kleinsten KS-Statistik ist standardmäßig aufgeklappt.
+    // Das Modell mit der kleinsten AIC ist standardmäßig aufgeklappt.
     const best = payload.models.reduce((a, b) =>
-      (b.metrics.ks ?? Infinity) < (a.metrics.ks ?? Infinity) ? b : a);
+      (b.metrics.aic ?? Infinity) < (a.metrics.aic ?? Infinity) ? b : a);
     for (const model of payload.models) {
       const section = document.createElement("details");
       const summary = document.createElement("summary");
@@ -434,6 +434,7 @@ function renderSummary(payload) {
       model.name,
       params,
       formatNumber(model.metrics.aic),
+      formatNumber(model.metrics.akaike_weight),
       formatNumber(model.metrics.bic),
       formatNumber(model.metrics.ks),
       formatNumber(model.metrics.rmse),

@@ -23,6 +23,7 @@ class FitRow:
     bic: float
     ks_statistic: float
     rmse: float
+    akaike_weight: Optional[float] = None
 
 
 @dataclass

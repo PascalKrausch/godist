@@ -41,6 +41,22 @@ func TestBuildPlotSource(t *testing.T) {
 		t.Error("SilvermanTest = non-nil, want nil")
 	}
 
+	// Mit mehreren Modellen erhält jedes ein Akaike-Gewicht; die Summe ist 1.
+	weightSum := 0.0
+	for _, m := range payload.Models {
+		if m.Metrics.AkaikeWeight == nil {
+			t.Fatalf("model %s: AkaikeWeight = nil, want weight", m.Name)
+		}
+		weightSum += *m.Metrics.AkaikeWeight
+	}
+	if weightSum < 0.999 || weightSum > 1.001 {
+		t.Errorf("Akaike weights sum = %v, want 1", weightSum)
+	}
+	// Das Modell mit dem niedrigsten AIC (Normal, AIC 10) trägt das größte Gewicht.
+	if *payload.Models[0].Metrics.AkaikeWeight <= *payload.Models[1].Metrics.AkaikeWeight {
+		t.Error("bestes Modell (kleinste AIC) sollte das größte Gewicht haben")
+	}
+
 	// Eine zweite Abfrage mit anderer Klassenzahl muss die Parameter der Quelle respektieren.
 	payload = source(5, 0)
 	if len(payload.Histogram.Counts) != 5 {
@@ -64,6 +80,9 @@ func TestBuildPlotSourceWithSilverman(t *testing.T) {
 	}
 
 	payload := BuildPlotSource(values, results, silverman)(0, 0)
+	if payload.Models[0].Metrics.AkaikeWeight != nil {
+		t.Error("AkaikeWeight = non-nil, want nil für einzelnes Modell")
+	}
 	if payload.SilvermanTest == nil {
 		t.Fatal("SilvermanTest = nil, want test result")
 	}

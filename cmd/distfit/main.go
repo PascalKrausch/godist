@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +73,10 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	silvermanModes := fs.Int("silverman-modes", 1, "Modenzahl k unter der Nullhypothese von -silverman")
 	silvermanSimulations := fs.Int("silverman-simulations", 1000, "Smoothed-Bootstrap-Wiederholungen für -silverman (1000 empfohlen)")
 	silvermanSeed := fs.Uint64("silverman-seed", 1, "Seed für reproduzierbare -silverman-Läufe")
+	cv := fs.Int("cv", 0, "Cross-Validation-Wiederholungen (wiederholte K-Folds; 0 = aus)")
+	cvFolds := fs.Int("cv-folds", 5, "Folds pro Cross-Validation-Wiederholung")
+	cvSeed := fs.Uint64("cv-seed", 0, "Seed für reproduzierbare CV-Läufe (0 = zufällig, wird auf stderr ausgegeben)")
+	cvModel := fs.String("cv-model", "best", "Für welche Modelle CV läuft: best, all oder eine Zahl (Top-N nach AIC)")
 
 	positional, err := parseArgs(fs, args)
 	if err != nil {
@@ -96,6 +102,9 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	}
 	if err == nil {
 		err = validateSilvermanFlags(fs, *silverman, *silvermanModes, *silvermanSimulations)
+	}
+	if err == nil {
+		err = validateCVFlags(fs, *cv, *cvFolds, *cvModel)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler: %v\n\n", err)
@@ -170,10 +179,22 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 			Seed:               res.Seed,
 		}
 	}
-	if *allModels {
-		return runAll(stdout, stderr, ds, filePath, *format, fitters, bootCfg, *bootstrapModel, dipReport, silvermanReport, silvermanResult)
+	cvCfg := distribution.CVConfig{
+		Folds:   *cvFolds,
+		Repeats: *cv,
+		Seed:    *cvSeed,
 	}
-	return runBest(stdout, stderr, ds, filePath, *format, fitters, bootCfg, dipReport, silvermanReport, silvermanResult)
+	if cvCfg.Repeats > 0 {
+		if cvCfg.Seed == 0 {
+			cvCfg.Seed = distribution.RandomBootstrapSeed()
+		}
+		fmt.Fprintf(stderr, "Cross-Validation: %d Wiederholungen x %d Folds (Seed %d, Modell: %s)\n",
+			cvCfg.Repeats, cvCfg.Folds, cvCfg.Seed, *cvModel)
+	}
+	if *allModels {
+		return runAll(stdout, stderr, ds, filePath, *format, fitters, bootCfg, *bootstrapModel, cvCfg, *cvModel, dipReport, silvermanReport, silvermanResult)
+	}
+	return runBest(stdout, stderr, ds, filePath, *format, fitters, bootCfg, cvCfg, dipReport, silvermanReport, silvermanResult)
 }
 
 // selectFitters übersetzt die Auswahl-Flags in Kandidaten. -distribution ist ein Sonderfall
@@ -381,6 +402,38 @@ func validateSilvermanFlags(fs *flag.FlagSet, enabled bool, modes, simulations i
 	return nil
 }
 
+// validateCVFlags prüft die Cross-Validation-Optionen. Wie bei -bootstrap sind
+// die Unteroptionen ohne -cv > 0 ein Aufruffehler.
+func validateCVFlags(fs *flag.FlagSet, repeats, folds int, scope string) error {
+	if repeats < 0 {
+		return errors.New("-cv muss >= 0 sein")
+	}
+	if folds < 2 {
+		return fmt.Errorf("-cv-folds muss >= 2 sein, erhalten: %d", folds)
+	}
+	if repeats == 0 {
+		var stray []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "cv-folds", "cv-seed", "cv-model":
+				stray = append(stray, "-"+f.Name)
+			}
+		})
+		if len(stray) > 0 {
+			return fmt.Errorf("%s erfordert -cv > 0", strings.Join(stray, ", "))
+		}
+		return nil
+	}
+	switch scope {
+	case "best", "all":
+		return nil
+	}
+	if n, err := strconv.Atoi(scope); err == nil && n >= 1 {
+		return nil
+	}
+	return fmt.Errorf("ungültiges -cv-model %q (erlaubt: best, all oder eine Zahl >= 1)", scope)
+}
+
 // applyBootstrap führt die Bootstrap-Wiederholungen für die gewählten Modelle aus
 // und hängt das Ergebnis an FitResult.Bootstrap. scope "best" beschränkt auf das
 // Modell mit dem kleinsten AIC, "all" auf alle erfolgreichen Fits.
@@ -423,8 +476,68 @@ func applyBootstrap(results []distribution.FitResult, fitters []distribution.Fit
 	}
 }
 
+// applyCV führt die Cross-Validation für die gewählten Modelle aus und hängt
+// das Ergebnis an FitResult.CV. scope "best" beschränkt auf das Modell mit dem
+// kleinsten AIC, "all" auf alle erfolgreichen Fits, eine Zahl n auf die n
+// besten Modelle nach AIC. Alle Modelle nutzen dieselben Fold-Aufteilungen,
+// solange Seed und Daten gleich sind.
+func applyCV(results []distribution.FitResult, fitters []distribution.Fitter, data []float64, cfg distribution.CVConfig, scope string, stderr io.Writer) {
+	if cfg.Repeats <= 0 {
+		return
+	}
+	byName := make(map[string]distribution.Fitter, len(fitters))
+	for _, f := range fitters {
+		byName[f.Name()] = f
+	}
+
+	for _, i := range cvScopeIndices(results, scope) {
+		fitter, ok := byName[results[i].Name]
+		if !ok {
+			fmt.Fprintf(stderr, "Warnung: kein Fitter für %s, Cross-Validation übersprungen\n", results[i].Name)
+			continue
+		}
+		res, err := distribution.CrossValidate(fitter, data, cfg)
+		if err != nil {
+			fmt.Fprintf(stderr, "Warnung: Cross-Validation für %s fehlgeschlagen: %v\n", results[i].Name, err)
+			continue
+		}
+		results[i].CV = res
+	}
+}
+
+// cvScopeIndices liefert die Indizes der Modelle, für die CV läuft:
+// "best" das Modell mit dem kleinsten AIC, "all" alle, eine Zahl n die n
+// besten Modelle nach AIC.
+func cvScopeIndices(results []distribution.FitResult, scope string) []int {
+	if scope == "all" {
+		idxs := make([]int, len(results))
+		for i := range results {
+			idxs[i] = i
+		}
+		return idxs
+	}
+
+	order := make([]int, len(results))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(a, b int) bool {
+		return results[order[a]].Metrics.AIC < results[order[b]].Metrics.AIC
+	})
+	if scope == "best" {
+		return order[:1]
+	}
+	if n, err := strconv.Atoi(scope); err == nil {
+		if n > len(order) {
+			n = len(order)
+		}
+		return order[:n]
+	}
+	return order[:1]
+}
+
 // runAll vergleicht alle Verteilungen und gibt den Bericht aus.
-func runAll(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, bootScope string, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
+func runAll(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, bootScope string, cvCfg distribution.CVConfig, cvScope string, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
 	start := time.Now()
 	results, failures, err := distribution.SelectAllModelsFromFitters(ds.Values, fitters)
 	if err != nil {
@@ -432,6 +545,7 @@ func runAll(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, f
 		return exitFailure
 	}
 	applyBootstrap(results, fitters, ds.Values, bootCfg, bootScope, stderr)
+	applyCV(results, fitters, ds.Values, cvCfg, cvScope, stderr)
 	totalDuration := time.Since(start)
 
 	if format == "plot" {
@@ -486,7 +600,7 @@ func runPlot(stderr io.Writer, values []float64, results []distribution.FitResul
 
 // runBest gibt nur das AIC-beste Modell aus. Mit -format=json erscheint es als
 // einziger Eintrag im JSON-Bericht, mit -format=plot als einziges Dashboard-Modell.
-func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
+func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, cvCfg distribution.CVConfig, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
 	start := time.Now()
 	results, failures, err := distribution.SelectAllModelsFromFitters(ds.Values, fitters)
 	if err != nil {
@@ -504,6 +618,7 @@ func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, 
 		}
 	}
 	applyBootstrap(results, fitters, ds.Values, bootCfg, "best", stderr)
+	applyCV(results, fitters, ds.Values, cvCfg, "best", stderr)
 	result := results[best]
 	totalDuration := time.Since(start)
 
@@ -525,7 +640,7 @@ func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, 
 		return exitOK
 	}
 
-	cli.WriteSummary(stdout, result.Dist, result.Metrics, ds.Column, stats.Describe(ds.Values), len(ds.Discarded), result.Bootstrap, dip, silverman)
+	cli.WriteSummary(stdout, result.Dist, result.Metrics, ds.Column, stats.Describe(ds.Values), len(ds.Discarded), result.Bootstrap, result.CV, dip, silverman)
 	return exitOK
 }
 

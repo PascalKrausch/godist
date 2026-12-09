@@ -27,6 +27,9 @@ type Model struct {
 	Name    string
 	Dist    distribution.ContinuousDistribution
 	Metrics distribution.FitMetrics
+	// AkaikeWeight ist die relative Modellunterstützung innerhalb der verglichenen Kandidaten.
+	// nil, wenn das Modell allein bewertet wurde (z. B. -best) oder keine Gewichte vorliegen.
+	AkaikeWeight *float64
 }
 
 // Param ist ein geschätzter Verteilungsparameter. Value ist null, wenn der Wert nicht endlich ist.
@@ -37,11 +40,12 @@ type Param struct {
 
 // Metrics enthält die Gütemaße eines Modells. Ungültige Werte sind null.
 type Metrics struct {
-	AIC        *float64 `json:"aic"`
-	BIC        *float64 `json:"bic"`
-	KS         *float64 `json:"ks"`
-	RMSE       *float64 `json:"rmse"`
-	DurationMs *float64 `json:"duration_ms"`
+	AIC          *float64 `json:"aic"`
+	AkaikeWeight *float64 `json:"akaike_weight"`
+	BIC          *float64 `json:"bic"`
+	KS           *float64 `json:"ks"`
+	RMSE         *float64 `json:"rmse"`
+	DurationMs   *float64 `json:"duration_ms"`
 }
 
 // Series ist eine Folge von (x, y)-Punkten.
@@ -162,10 +166,12 @@ func BuildPayloadWithBins(values []float64, models []Model, bins int, kdeFactor 
 	}
 
 	for _, m := range models {
+		metrics := newMetrics(m.Metrics)
+		metrics.AkaikeWeight = m.AkaikeWeight
 		payload.Models = append(payload.Models, ModelPlot{
 			Name:    m.Name,
 			Params:  modelParams(m.Dist),
-			Metrics: newMetrics(m.Metrics),
+			Metrics: metrics,
 			PDF:     evalOnGrid(payload.Grid, m.Dist.PDF),
 			CDF:     evalOnGrid(payload.Grid, m.Dist.CDF),
 			QQ:      NewQQ(sorted, m.Dist),

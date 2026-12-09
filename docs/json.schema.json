@@ -123,6 +123,7 @@
         },
         "aic": { "type": "number" },
         "delta_aic": { "type": "number", "minimum": 0 },
+        "akaike_weight": { "type": "number", "minimum": 0, "maximum": 1, "description": "Relative Akaike-Unterstuetzung innerhalb der verglichenen Modelle; die Gewichte summieren sich zu 1. Optional." },
         "bic": { "type": "number" },
         "ks_statistic": { "type": "number", "minimum": 0 },
         "rmse": { "type": "number", "minimum": 0 },
@@ -130,6 +131,10 @@
         "bootstrap": {
           "$ref": "#/$defs/bootstrapResult",
           "description": "Bootstrap-Auswertung; nur vorhanden, wenn -bootstrap > 0 für dieses Modell lief."
+        },
+        "cv": {
+          "$ref": "#/$defs/cvResult",
+          "description": "Cross-Validation; nur vorhanden, wenn -cv > 0 für dieses Modell lief."
         }
       }
     },
@@ -163,6 +168,22 @@
         "mean": { "type": "number" },
         "lo": { "type": "number" },
         "hi": { "type": "number" }
+      }
+    },
+    "cvResult": {
+      "type": "object",
+      "required": ["folds", "repeats", "requested", "scored", "failed", "out_of_support", "seed"],
+      "properties": {
+        "folds": { "type": "integer", "minimum": 2 },
+        "repeats": { "type": "integer", "minimum": 1 },
+        "requested": { "type": "integer", "minimum": 1, "description": "folds x repeats." },
+        "scored": { "type": "integer", "minimum": 0, "description": "Erfolgreich bewertete Folds." },
+        "failed": { "type": "integer", "minimum": 0, "description": "Folds, deren Fit auf den Trainingsdaten scheiterte." },
+        "out_of_support": { "type": "integer", "minimum": 0, "description": "Folds mit Holdout-Beobachtungen ausserhalb des Modelltraegers; gehen nicht in den Score ein." },
+        "seed": { "type": "integer", "minimum": 0, "description": "Wirksamer Seed; reproduzierbar via -cv-seed." },
+        "mean_log_score": { "type": "number", "description": "Mittlerer praediktiver Log-Score ueber alle bewerteten Folds (hoeher ist besser). Optional; fehlt, wenn kein Fold bewertbar war." },
+        "sd_log_score": { "type": "number", "minimum": 0, "description": "Standardabweichung der Fold-Scores. Optional; nur bei mindestens zwei bewerteten Folds." },
+        "duration_ms": { "type": "number", "minimum": 0, "description": "Walltime aller Folds zusammen. Optional." }
       }
     },
     "metricCI": {

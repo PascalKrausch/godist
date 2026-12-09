@@ -62,6 +62,10 @@ Verworfene Eingaben (leere Zellen, Text, `NaN`, `±Inf`, `null`) werden nicht st
 | `-silverman-modes` | Ganzzahl ≥ 1 | Getestetes k in „höchstens k Modi“. Standard: `1`. Erfordert `-silverman`. |
 | `-silverman-simulations` | Ganzzahl ≥ 1 | Smoothed-Bootstrap-Wiederholungen. Standard: `1000`. Erfordert `-silverman`. |
 | `-silverman-seed` | Ganzzahl ≥ 0 | Fester Seed für reproduzierbare Läufe. Standard: `1`. Erfordert `-silverman`. |
+| `-cv` | Ganzzahl ≥ 0 | Cross-Validation-Wiederholungen (wiederholte K-Folds, prädiktiver Log-Score). `0` = aus (Standard). |
+| `-cv-folds` | Ganzzahl ≥ 2 | Folds pro Wiederholung. Standard: `5`. Erfordert `-cv`. |
+| `-cv-seed` | Ganzzahl ≥ 0 | Fester Seed für reproduzierbare Läufe. `0` = zufällig; der wirksame Seed steht dann auf stderr. Erfordert `-cv`. |
+| `-cv-model` | `best`, `all` oder Zahl ≥ 1 | Für welche Modelle CV läuft: nur das AIC-beste (`best`, Standard), alle erfolgreichen Fits (`all`) oder die Top-N nach AIC. Erfordert `-cv`. |
 
 Im Hilfetext (`distfit -h`) stehen dieselben Flags mit Kurzbeschreibung.
 
@@ -207,6 +211,22 @@ distfit fit werte.txt -silverman -silverman-modes=2 -silverman-simulations=1000 
 
 Text- und JSON-Berichte enthalten kritische und Silverman-Referenzbandbreite, ihr Verhältnis sowie p-Wert, Simulationszahl und Seed. Im Dashboard zeigt die zusätzliche KDE-Kurve die kritische Bandbreite. Die Berechnung verwendet die endlichen Rohwerte einschließlich Nullen. Der klassische Silverman-Test wird ohne Hall–York-Korrektur ausgeführt und kann insbesondere für k=1 konservativ sein; p-Werte sind Monte-Carlo-Schätzungen und die Modenzahl ist keine Clusterzuordnung.
 
+## Cross-Validation (Out-of-Sample-Log-Score)
+
+Mit `-cv=R` wird zusätzlich zur AIC-Rangfolge eine wiederholte K-Fold-Cross-Validation ausgeführt: Pro Wiederholung werden die (bereinigten) Daten mit festem Seed in `-cv-folds` Teile zerlegt; das Modell wird auf den übrigen Daten geschätzt und der mittlere Logarithmus der Dichte auf den zurückgehaltenen Beobachtungen gebildet (prädiktiver Log-Score, höher ist besser). Der Score ist ein Out-of-Sample-Kriterium: Er zeigt, ob ein Modell auch ungesehene Beobachtungen beschreibt, während AIC nur die Anpassung an die vorliegenden Daten misst. Die CV ergänzt das AIC-Ranking, ersetzt es aber nicht — im Bericht erscheint sie als eigener Abschnitt bzw. JSON-Feld `cv`.
+
+```bash
+distfit fit werte.txt -cv=5                       # 5 Wiederholungen x 5 Folds, nur AIC-Bestes
+distfit fit werte.txt -all -cv=5 -cv-model=all    # CV für alle Kandidaten
+distfit fit werte.txt -all -cv=3 -cv-model=3      # CV für die 3 AIC-Besten
+```
+
+Alle Modelle werden bei gleichem `-cv-seed` und gleichen Daten anhand identischer Fold-Aufteilungen verglichen. Die Fold-Tasks laufen parallel in einem Worker-Pool der Größe `GOMAXPROCS`; `duration_ms` im Ergebnis bzw. die Runtime in der Textausgabe zeigt die verbrauchte Zeit.
+
+**Kosten:** Jeder Fold ist ein vollständiger Fit. Die Gesamtkosten skalieren mit `R × folds × #Modelle`; `-cv-model=best` oder eine kleine Zahl begrenzen den Aufwand, analog zu `-bootstrap-model`. Die Unterflags ohne `-cv` sind ein Aufruffehler (Exit `2`).
+
+**Grenzen des Trägers:** Liegt eine Holdout-Beobachtung außerhalb des Trägers des Modells (z. B. Daten mit per ML geschätzten `min`/`max` der Beta-Verteilung), schlägt die Dichte mit `-Inf` fehl. Solche Folds werden als `out_of_support` gezählt und gehen nicht in den Score ein — sie werden nicht numerisch kaschiert, die Zählung ist im Bericht sichtbar. Folds, deren Fit auf den Trainingsdaten scheitert, zählen als `failed`. `scored + failed + out_of_support = requested`.
+
 ## Ausgabeformate
 
 ### `text` (Standard)
@@ -237,20 +257,22 @@ GODIST — Distribution Analysis
 Input:        werte.txt
 Observations: 10
 Candidates:   2 (2 successful, 0 failed)
-Criterion:    AIC (lower is better)
+Criterion:    AIC (lower is better); Weight: Akaike weight, relative to the compared models
 ...
 Best fit
 --------
 Distribution: Gamma
 ...
 Model comparison
-+------+--------------+-------------------------+-------+-----------+-------+--------+--------+
-| Rank | Distribution | Parameters              | AIC   | Delta AIC | BIC   | KS     | RMSE   |
-+------+--------------+-------------------------+-------+-----------+-------+--------+--------+
-| 1    | Gamma        | alpha=9.21, scale=0.253 | 26.35 | 0.00      | 26.95 | 0.1147 | 0.0316 |
-| 2    | Weibull      | scale=2.6, shape=3.35   | 26.69 | 0.34      | 27.29 | 0.1153 | 0.0332 |
-+------+--------------+-------------------------+-------+-----------+-------+--------+--------+
++------+--------------+-------------------------+-------+-----------+--------+-------+--------+--------+
+| Rank | Distribution | Parameters              | AIC   | Delta AIC | Weight | BIC   | KS     | RMSE   |
++------+--------------+-------------------------+-------+-----------+--------+-------+--------+--------+
+| 1    | Gamma        | alpha=9.21, scale=0.253 | 26.35 | 0.00      | 0.542  | 26.95 | 0.1147 | 0.0316 |
+| 2    | Weibull      | scale=2.6, shape=3.35   | 26.69 | 0.34      | 0.458  | 27.29 | 0.1153 | 0.0332 |
++------+--------------+-------------------------+-------+-----------+--------+-------+--------+--------+
 ```
+
+Die Spalte `Weight` zeigt das Akaike-Gewicht `exp(-ΔAIC/2) / Σ exp(-ΔAIC/2)` — die relative Modellunterstützung innerhalb der verglichenen Kandidaten. Sie hängt von der Kandidatenmenge ab: `-include`/`-exclude` verändern die Gewichte. Ein Modell mit ΔAIC > 10 hat praktisch kein Gewicht mehr.
 
 Fehlgeschlagene Fits stehen nach der Tabelle unter `Models that could not be fitted:`. Die Anzahl steht in `Candidates` (z. B. `14 (8 successful, 6 failed)`).
 

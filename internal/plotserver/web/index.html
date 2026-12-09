@@ -47,6 +47,22 @@
       </section>
 
       <section class="panel">
+        <h2>Deskriptive Statistik</h2>
+        <p>Kennzahlen der verwendeten Stichprobe</p>
+        <div class="table-wrap">
+          <table id="descriptive-table">
+            <thead>
+              <tr>
+                <th>Kennzahl</th>
+                <th class="num">Wert</th>
+              </tr>
+            </thead>
+            <tbody id="descriptive-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
         <h2>PDF · Dichtefunktion</h2>
         <p>Histogramm und angepasste Verteilungen</p>
         <div id="pdf-chart" class="chart"></div>
@@ -61,22 +77,8 @@
 
     <div class="col">
       <section class="panel">
-        <h2>Q-Q-Plots</h2>
-        <p>Theoretische gegen empirische Quantile – pro Modell einklappbar</p>
-        <div id="qq-charts" class="qq-grid"></div>
-      </section>
-
-      <section class="panel">
-        <h2>Cullen-Frey-Diagramm</h2>
-        <p>Schiefe² gegen Kurtosis. Klick auf eine Familie hebt sie hervor (erneuter Klick hebt auf). Bootstrap-Wolke: 500 Replikate, nichtparametrisch</p>
-        <div id="cf-chart" class="chart"></div>
-        <ul id="cf-legend" class="cf-legend"></ul>
-        <p id="cf-info" role="status"></p>
-      </section>
-
-      <section class="panel">
         <h2>Parameter und Gütemaße</h2>
-        <p>Geschätzte Parameter sowie AIC, BIC, KS-Statistik, RMSE und Fit-Dauer je Modell</p>
+        <p>Geschätzte Parameter sowie AIC, Akaike-Gewicht, BIC, KS-Statistik, RMSE und Fit-Dauer je Modell</p>
         <div class="table-wrap">
           <table id="summary-table">
             <thead>
@@ -84,6 +86,7 @@
                 <th>Modell</th>
                 <th>Parameter</th>
                 <th class="num">AIC</th>
+                <th class="num">Weight</th>
                 <th class="num">BIC</th>
                 <th class="num">KS</th>
                 <th class="num">RMSE</th>
@@ -96,19 +99,17 @@
       </section>
 
       <section class="panel">
-        <h2>Deskriptive Statistik</h2>
-        <p>Kennzahlen der verwendeten Stichprobe</p>
-        <div class="table-wrap">
-          <table id="descriptive-table">
-            <thead>
-              <tr>
-                <th>Kennzahl</th>
-                <th class="num">Wert</th>
-              </tr>
-            </thead>
-            <tbody id="descriptive-body"></tbody>
-          </table>
-        </div>
+        <h2>Q-Q-Plots</h2>
+        <p>Theoretische gegen empirische Quantile – pro Modell einklappbar</p>
+        <div id="qq-charts" class="qq-grid"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Cullen-Frey-Diagramm</h2>
+        <p>Schiefe² gegen Kurtosis. Klick auf eine Familie hebt sie hervor (erneuter Klick hebt auf). Bootstrap-Wolke: 500 Replikate, nichtparametrisch</p>
+        <div id="cf-chart" class="chart"></div>
+        <ul id="cf-legend" class="cf-legend"></ul>
+        <p id="cf-info" role="status"></p>
       </section>
     </div>
 

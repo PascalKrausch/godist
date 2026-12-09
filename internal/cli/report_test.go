@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +43,7 @@ func TestWriteTextReportWarnsForGEV(t *testing.T) {
 	}
 
 	buf.Reset()
-	WriteSummary(&buf, gev, distribution.FitMetrics{AIC: 10, BIC: 11}, "", stats.Summary{N: 10}, 0, nil, nil, nil)
+	WriteSummary(&buf, gev, distribution.FitMetrics{AIC: 10, BIC: 11}, "", stats.Summary{N: 10}, 0, nil, nil, nil, nil)
 	if !strings.Contains(buf.String(), "Extremwertverteilung") {
 		t.Error("Zusammenfassung enthält keinen GEV-Hinweis")
 	}
@@ -172,7 +174,7 @@ func TestWriteSummaryWithOptionalSections(t *testing.T) {
 		"col",
 		stats.Summary{N: 7},
 		2,
-		boot, dip, silverman,
+		boot, nil, dip, silverman,
 	)
 	out := buf.String()
 
@@ -189,6 +191,73 @@ func TestWriteSummaryWithOptionalSections(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("Zusammenfassung enthält %q nicht:\n%s", want, out)
 		}
+	}
+}
+
+// Akaike-Gewichte müssen im Text- und JSON-Bericht erscheinen und sich zu 1 summieren.
+func TestWriteReportsShowAkaikeWeights(t *testing.T) {
+	report := BuildFitReport(
+		[]distribution.FitResult{
+			{Name: "A", Dist: distribution.Normal{Mu: 0, Sigma: 1}, Metrics: distribution.FitMetrics{AIC: 10, BIC: 11}},
+			{Name: "B", Dist: distribution.Normal{Mu: 0, Sigma: 2}, Metrics: distribution.FitMetrics{AIC: 12, BIC: 13}},
+			{Name: "C", Dist: distribution.Normal{Mu: 0, Sigma: 3}, Metrics: distribution.FitMetrics{AIC: 14, BIC: 15}},
+		},
+		nil, "test.txt", "", stats.Summary{N: 10}, 0,
+	)
+
+	var buf bytes.Buffer
+	if err := WriteTextReport(&buf, report); err != nil {
+		t.Fatalf("WriteTextReport: %v", err)
+	}
+	if !strings.Contains(buf.String(), "Weight") {
+		t.Errorf("Textbericht enthält keine Weight-Spalte:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	if err := WriteJSONReport(&buf, report); err != nil {
+		t.Fatalf("WriteJSONReport: %v", err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, `"akaike_weight"`) {
+		t.Errorf("JSON-Bericht enthält kein akaike_weight:\n%s", out)
+	}
+
+	// ΔAIC = 0, 2, 4 → Rohgewichte 1, e^-1, e^-2; normalisiert ≈ 0.665, 0.245, 0.090.
+	var parsed FitReport
+	if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
+		t.Fatalf("JSON unmarshal: %v", err)
+	}
+	sum := 0.0
+	for _, m := range parsed.Models {
+		sum += m.AkaikeWeight
+	}
+	if math.Abs(sum-1) > 1e-9 {
+		t.Errorf("Akaike-Gewichte summieren sich zu %v, want 1", sum)
+	}
+	if parsed.Models[0].AkaikeWeight < parsed.Models[1].AkaikeWeight ||
+		parsed.Models[1].AkaikeWeight < parsed.Models[2].AkaikeWeight {
+		t.Errorf("Gewichte müssen mit steigendem AIC fallen: %v", parsed.Models)
+	}
+}
+
+func TestAkaikeWeights(t *testing.T) {
+	weights := akaikeWeights([]float64{10, 12, 14})
+	if len(weights) != 3 {
+		t.Fatalf("len(weights) = %d, want 3", len(weights))
+	}
+	sum := 0.0
+	for _, w := range weights {
+		sum += w
+	}
+	if math.Abs(sum-1) > 1e-12 {
+		t.Errorf("sum(weights) = %v, want 1", sum)
+	}
+	// Einzelnes Modell hat triviales Gewicht 1.
+	if w := akaikeWeights([]float64{5}); w[0] != 1 {
+		t.Errorf("akaikeWeights([5])[0] = %v, want 1", w[0])
+	}
+	if w := akaikeWeights(nil); len(w) != 0 {
+		t.Errorf("akaikeWeights(nil) = %v, want empty", w)
 	}
 }
 
