@@ -164,28 +164,31 @@
     },
     "quantilePoint": {
       "type": "object",
-      "required": ["p", "value"],
+      "required": ["p", "value", "empirical"],
       "properties": {
         "p": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
-        "value": { "$ref": "#/$defs/nullableNumber", "description": "p-Quantil der angepassten Verteilung; null, wenn nicht endlich." }
+        "value": { "$ref": "#/$defs/nullableNumber", "description": "p-Quantil der angepassten Verteilung; null, wenn nicht endlich." },
+        "empirical": { "$ref": "#/$defs/nullableNumber", "description": "Empirisches p-Quantil der Stichprobe (Typ-7-Interpolation); null, wenn ohne Daten berechnet." }
       }
     },
     "tailRiskPoint": {
       "type": "object",
-      "required": ["confidence", "var", "expected_shortfall", "es_status"],
+      "required": ["confidence", "var", "expected_shortfall", "es_status", "empirical_exceedance"],
       "properties": {
         "confidence": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
         "var": { "$ref": "#/$defs/nullableNumber", "description": "Value at Risk der oberen Tail: VaR_alpha = Q(alpha)." },
         "expected_shortfall": { "$ref": "#/$defs/nullableNumber", "description": "Expected Shortfall ES_alpha = (1/(1-alpha)) * Integral_alpha^1 Q(u) du; null, wenn es_status nicht ok ist." },
-        "es_status": { "enum": ["ok", "infinite", "unavailable"], "description": "ok: endlich berechnet; infinite: erstes Tail-Moment existiert nicht (z. B. Cauchy, Pareto shape <= 1); unavailable: nicht berechenbar." }
+        "es_status": { "enum": ["ok", "infinite", "unavailable"], "description": "ok: endlich berechnet; infinite: erstes Tail-Moment existiert nicht (z. B. Cauchy, Pareto shape <= 1); unavailable: nicht berechenbar." },
+        "empirical_exceedance": { "$ref": "#/$defs/nullableNumber", "description": "Anteil der Beobachtungen strikt ueber VaR_alpha (In-sample-Backtest, Soll ist 1-alpha); null ohne Daten oder wenn var null ist." }
       }
     },
     "exceedancePoint": {
       "type": "object",
-      "required": ["threshold", "probability"],
+      "required": ["threshold", "probability", "empirical"],
       "properties": {
         "threshold": { "type": "number" },
-        "probability": { "$ref": "#/$defs/nullableNumber", "description": "P(X > threshold) = 1 - F(threshold) unter dem Modell." }
+        "probability": { "$ref": "#/$defs/nullableNumber", "description": "P(X > threshold) = 1 - F(threshold) unter dem Modell." },
+        "empirical": { "$ref": "#/$defs/nullableNumber", "description": "Empirischer Anteil der Beobachtungen ueber der Schwelle (P_hat(X > t)); null, wenn ohne Daten berechnet." }
       }
     },
     "bootstrapResult": {

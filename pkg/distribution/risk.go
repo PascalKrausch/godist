@@ -41,26 +41,35 @@ func DefaultRiskConfig() RiskConfig {
 
 // QuantilePoint ist ein einzelnes Quantil der angepassten Verteilung.
 // Value ist nil, wenn Quantile(p) keinen endlichen Wert liefert.
+// Empirical ist das empirische p-Quantil der zugrunde liegenden Stichprobe
+// (Typ-7-Interpolation); nil, wenn die Kennzahlen ohne Daten berechnet wurden.
 type QuantilePoint struct {
-	P     float64  `json:"p"`
-	Value *float64 `json:"value"`
+	P         float64  `json:"p"`
+	Value     *float64 `json:"value"`
+	Empirical *float64 `json:"empirical"`
 }
 
 // TailRiskPoint enthält VaR und Expected Shortfall für ein Konfidenzniveau α der
 // oberen Tail: VaR_α = Q(α), ES_α = (1/(1−α)) · ∫_α^1 Q(u) du (Acerbi–Tasche).
 // ExpectedShortfall ist nil, wenn ESStatus nicht "ok" ist.
+// EmpiricalExceedance ist der Anteil der Beobachtungen strikt über VaR_α
+// (In-sample-Backtest; das Soll ist 1−α); nil ohne Daten oder wenn VaR nil ist.
 type TailRiskPoint struct {
-	Confidence        float64  `json:"confidence"`
-	VaR               *float64 `json:"var"`
-	ExpectedShortfall *float64 `json:"expected_shortfall"`
-	ESStatus          string   `json:"es_status"`
+	Confidence          float64  `json:"confidence"`
+	VaR                 *float64 `json:"var"`
+	ExpectedShortfall   *float64 `json:"expected_shortfall"`
+	ESStatus            string   `json:"es_status"`
+	EmpiricalExceedance *float64 `json:"empirical_exceedance"`
 }
 
 // ExceedancePoint ist die Wahrscheinlichkeit P(X > Threshold) unter dem Modell.
 // Probability ist nil, wenn die CDF an der Schwelle kein endliches Ergebnis liefert.
+// Empirical ist der empirische Anteil der Beobachtungen über der Schwelle
+// (P̂(X > t)); nil, wenn die Kennzahlen ohne Daten berechnet wurden.
 type ExceedancePoint struct {
 	Threshold   float64  `json:"threshold"`
 	Probability *float64 `json:"probability"`
+	Empirical   *float64 `json:"empirical"`
 }
 
 // RiskResult bündelt die anwendungsorientierten Kennzahlen eines Modells.
@@ -107,6 +116,44 @@ func ComputeRisk(dist ContinuousDistribution, cfg RiskConfig) (RiskResult, error
 		res.Exceedances = append(res.Exceedances, exceedancePoint(dist, t))
 	}
 	return res, nil
+}
+
+// ComputeRiskWithEmpirical berechnet wie ComputeRisk die Modellkennzahlen und
+// ergänzt die empirischen Gegenstücke aus data: das Typ-7-Stichprobenquantil zu
+// jedem Quantilniveau, den beobachteten Überschreitungsanteil P̂(X > t) zu jeder
+// Schwelle und den Anteil der Beobachtungen über VaR_α (In-sample-Backtest des
+// VaR; das Soll ist 1−α). data sind die Beobachtungen, auf denen dist geschätzt
+// wurde; NaN und Inf werden wie beim Fit verworfen.
+func ComputeRiskWithEmpirical(dist ContinuousDistribution, data []float64, cfg RiskConfig) (RiskResult, error) {
+	res, err := ComputeRisk(dist, cfg)
+	if err != nil {
+		return RiskResult{}, err
+	}
+	cleaned := CleanDataWithZero(data)
+	if len(cleaned) == 0 {
+		return RiskResult{}, ErrEmptyData
+	}
+	sorted := SortedCopy(cleaned)
+
+	for i := range res.Quantiles {
+		res.Quantiles[i].Empirical = finitePtr(quantileSortedF(sorted, res.Quantiles[i].P))
+	}
+	for i := range res.TailRisk {
+		if res.TailRisk[i].VaR != nil {
+			res.TailRisk[i].EmpiricalExceedance = finitePtr(empiricalExceedance(sorted, *res.TailRisk[i].VaR))
+		}
+	}
+	for i := range res.Exceedances {
+		res.Exceedances[i].Empirical = finitePtr(empiricalExceedance(sorted, res.Exceedances[i].Threshold))
+	}
+	return res, nil
+}
+
+// empiricalExceedance liefert den Anteil der sortierten Werte strikt über x
+// (entsprechend P(X > x)); sorted muss aufsteigend sortiert sein.
+func empiricalExceedance(sorted []float64, x float64) float64 {
+	idx := sort.Search(len(sorted), func(i int) bool { return sorted[i] > x })
+	return float64(len(sorted)-idx) / float64(len(sorted))
 }
 
 // tailRiskPoint berechnet VaR und Expected Shortfall für ein Konfidenzniveau α.
@@ -317,16 +364,18 @@ func rayleighParamsValid(r Rayleigh) bool {
 // m·w^(m−1)·Q(1−w^m) bleibt bei w → 0 endlich.
 //
 // Bei exakt bekanntem β wird das Teilintervall r < tailCutoff analytisch über
-// ∫_0^c C·r^(−β) dr = m·C·c^(1/m) integriert: u = 1 − r verliert in float64 unterhalb
-// von ~1e-10 jede Genauigkeit, und dort liegt der Großteil der Singularität.
+// ∫_0^c (C·r^(−β) + D) dr = m·C·c^(1/m) + D·c integriert: u = 1 − r verliert in
+// float64 unterhalb von ~1e-10 jede Genauigkeit, und dort liegt der Großteil der
+// Singularität. Der Term D modelling ein additives Level der Quantilfunktion
+// (z. B. Mu einer verschobenen Student-t), das nicht mit r^(−β) divergiert.
 func quantileTailIntegral(dist ContinuousDistribution, alpha float64) (float64, bool) {
-	m, cTail := tailParameters(dist)
+	m, cTail, dTail := tailParameters(dist)
 	rTail := 1 - alpha
 	if _, exact := dist.(TailIndexer); !exact || m == 1 {
 		return integrateQuantileTail(dist, m, cTail, 0, rTail)
 	}
 	cut := math.Min(rTail, tailCutoff)
-	analytic := m * cTail * math.Pow(cut, 1/m)
+	analytic := m*cTail*math.Pow(cut, 1/m) + dTail*cut
 	if cut >= rTail {
 		return analytic, true
 	}
@@ -359,13 +408,16 @@ func integrateQuantileTail(dist ContinuousDistribution, m, cTail, rLo, rHi float
 	return deIntegrate(integrand, math.Pow(rLo, 1/m), math.Pow(rHi, 1/m))
 }
 
-// tailParameters liefert die Substitutionspotenz m = 1/(1−β) und die Tail-Konstante C
-// mit Q(1−r) ≈ C·r^(−β) für den unterlaufenden Randbereich. β ist exakt, falls die
-// Verteilung TailIndexer implementiert; sonst wird es aus Q(1−10⁻³) und Q(1−10⁻⁶)
-// geschätzt. Ohne erkennbaren Tail (β ≈ 0, z. B. endlicher Träger oder Normalverteilung)
+// tailParameters liefert die Substitutionspotenz m = 1/(1−β), die Tail-Konstante C
+// und das additive Level D des Modells Q(1−r) ≈ C·r^(−β) + D für den unterlaufenden
+// Randbereich. β ist exakt, falls die Verteilung TailIndexer implementiert; sonst
+// wird es aus Q(1−10⁻³) und Q(1−10⁻⁶) geschätzt. C und D werden aus denselben zwei
+// Stützstellen exakt gelöst: die Differenz q2 − q1 eliminiert D und isoliert den
+// divergenten Anteil, sodass C auch bei verschobenen Verteilungen unverzerrt bleibt.
+// Ohne erkennbaren Tail (β ≈ 0, z. B. endlicher Träger oder Normalverteilung)
 // ist m = 1 und C = Q(1−10⁻⁶). β ist auf 1 − 10⁻³ begrenzt: darüber ist m > 10³,
 // und die Substitution löst den Integranden nicht mehr auf.
-func tailParameters(dist ContinuousDistribution) (m, cTail float64) {
+func tailParameters(dist ContinuousDistribution) (m, cTail, dTail float64) {
 	const (
 		u1      = 1 - 1e-3
 		u2      = 1 - 1e-6
@@ -376,24 +428,31 @@ func tailParameters(dist ContinuousDistribution) (m, cTail float64) {
 	var beta float64
 	if ti, ok := dist.(TailIndexer); ok {
 		if !IsFinite(q2) {
-			return 1, math.Max(q2, 0)
+			return 1, math.Max(q2, 0), 0
 		}
 		beta = ti.TailIndex()
 	} else {
 		if !(q1 > 0) || !IsFinite(q2) || !(q2 > q1) {
-			return 1, math.Max(q2, 0)
+			return 1, math.Max(q2, 0), 0
 		}
 		beta = math.Log(q2/q1) / math.Log((1-u1)/(1-u2))
 	}
 	if beta <= 0 {
-		return 1, q2
+		return 1, q2, 0
 	}
 	if beta > betaMax {
 		beta = betaMax
 	}
-	// C = q2 · r2^β mit r2 = 1 − u2 = 10⁻⁶
-	c := q2 * math.Pow(1-u2, beta)
-	return 1 / (1 - beta), c
+	m = 1 / (1 - beta)
+	if !IsFinite(q1) || q2 == q1 {
+		// Nur eine Stützstelle nutzbar: altes Verhalten, D = 0.
+		return m, q2 * math.Pow(1-u2, beta), 0
+	}
+	// Exakte Lösung von q_i = C·r_i^(−β) + D an r1 = 10⁻³, r2 = 10⁻⁶.
+	r1, r2 := 1-u1, 1-u2
+	cTail = (q2 - q1) / (math.Pow(r2, -beta) - math.Pow(r1, -beta))
+	dTail = q1 - cTail*math.Pow(r1, -beta)
+	return m, cTail, dTail
 }
 
 // deIntegrate wertet ∫_a^b f(x) dx mit Tanh-Sinh-Quadratur aus und verfeinert
@@ -403,11 +462,15 @@ func deIntegrate(f func(float64) float64, a, b float64) (float64, bool) {
 	const (
 		initialStep    = 0.4
 		stepFactor     = 0.5
-		maxRefinements = 7
-		// 1e-6 relativ: das Quantil-Argument u = 1−r verliert in float64 für
-		// r < ~1e-9 an Genauigkeit; glattere Integranden konvergieren ohnehin
-		// auf Maschinenpräzision, schwere Tails auf ~1e-6.
-		relTol = 1e-6
+		maxRefinements = 14
+		// 1e-9 relativ: der Term m·w^(m−1) im Integranden ist nur eine
+		// Potenz, wird aber mit derselben Quadratur wie Q approximiert; ihre
+		// Restungenauigkeit geht nach Division durch (1−α) und Multiplikation
+		// mit |shift| in ES ein. Affine Äquivarianz verlangt daher eine deutlich
+		// engere Toleranz als die Genauigkeit von Q(1−r) allein. Bei 1e-11
+		// konvergiert die Tanh-Sinh-Quadratur für verlangsamt abfallende Tails
+		// (z. B. LogNormal) nicht mehr zuverlässig innerhalb des Iterationslimits.
+		relTol = 1e-9
 	)
 	half := (b - a) / 2
 

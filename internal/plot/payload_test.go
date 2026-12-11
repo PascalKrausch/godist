@@ -310,3 +310,68 @@ func TestBuildPayloadCullenFreyShapesAndEmpiricalCloud(t *testing.T) {
 		t.Errorf("payload with undefined empirical point should marshal: %v", err)
 	}
 }
+
+func TestBuildPayloadEmpiricalSurvivalMatchesCountsAndNullsMaximum(t *testing.T) {
+	values := []float64{0, 1, 2, 3, 4}
+	payload := BuildPayload(values, nil)
+
+	for i, x := range payload.Grid {
+		above := 0
+		for _, v := range values {
+			if v > x {
+				above++
+			}
+		}
+		got := payload.EmpiricalSurvival[i]
+		if above == 0 {
+			if got != nil {
+				t.Errorf("x=%g: got %g, want null without exceedances", x, *got)
+			}
+			continue
+		}
+		if got == nil || math.Abs(*got-float64(above)/5) > 1e-12 {
+			t.Errorf("x=%g: got %v, want %g", x, got, float64(above)/5)
+		}
+	}
+}
+
+func TestBuildPayloadModelSurvivalNullsZeroAndUsesFallback(t *testing.T) {
+	cdfOne := stubDist{
+		pdf:      func(float64) float64 { return 1 },
+		cdf:      func(float64) float64 { return 1 },
+		quantile: func(p float64) float64 { return p },
+	}
+	payload := BuildPayload([]float64{0, 1, 2}, []Model{{Name: "stub", Dist: cdfOne}})
+	for i, v := range payload.Models[0].Survival {
+		if v != nil {
+			t.Errorf("grid[%d]: survival %g, want null for 1 - CDF = 0", i, *v)
+		}
+	}
+}
+
+func TestModelSurvivalKeepsNormalTailPrecision(t *testing.T) {
+	surv := modelSurvival(distribution.Normal{Mu: 0, Sigma: 1})
+	want := 0.5 * math.Erfc(8/math.Sqrt2)
+	if got := surv(8); got <= 0 || math.Abs(got-want)/want > 1e-9 {
+		t.Errorf("survival(8) = %g, want %g (1 - CDF would be 0)", got, want)
+	}
+}
+
+func TestBuildPayloadZeroMassAndEmpiricalZeroShare(t *testing.T) {
+	data := []float64{0, 0, 1, 2, 3}
+	base := distribution.Exponential{Lambda: 1}
+	models := []Model{
+		{Name: "ZI-Exponential", Dist: distribution.ZeroInflated{Base: base, PZero: 0.3}},
+		{Name: "Exponential", Dist: base},
+	}
+	payload := BuildPayload(data, models)
+	if payload.EmpiricalZeroShare != 0.4 {
+		t.Errorf("EmpiricalZeroShare = %v, want 0.4", payload.EmpiricalZeroShare)
+	}
+	if zi := payload.Models[0].ZeroMass; zi == nil || *zi != 0.3 {
+		t.Errorf("ZI ZeroMass = %v, want 0.3", zi)
+	}
+	if payload.Models[1].ZeroMass != nil {
+		t.Errorf("non-ZI ZeroMass = %v, want nil", *payload.Models[1].ZeroMass)
+	}
+}

@@ -73,6 +73,18 @@
         <p>Empirische und theoretische Verteilungsfunktionen</p>
         <div id="cdf-chart" class="chart"></div>
       </section>
+
+      <section class="panel">
+        <h2>Survival · Überschreitung</h2>
+        <p>P(X &gt; x) auf logarithmischer Skala. Empirische und theoretische Kurven; Tails sind hier besser erkennbar als in der CDF</p>
+        <div id="survival-chart" class="chart"></div>
+      </section>
+
+      <section class="panel" id="zero-mass-panel" hidden>
+        <h2>Nullmasse · P(X = 0)</h2>
+        <p>Anteil exakter Nullen: Daten im Vergleich zur Punktmasse der Zero-Inflated-Modelle</p>
+        <div id="zero-mass"></div>
+      </section>
     </div>
 
     <div class="col">

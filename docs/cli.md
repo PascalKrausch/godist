@@ -252,6 +252,8 @@ distfit fit werte.txt -all -risk -risk-thresholds=5,10 -risk-model=all
 
 Die Flags ohne `-risk` sind ein Aufruffehler (Exit `2`); die Niveau-Listen werden sortiert und dedupliziert. Im Textbericht erscheint eine VaR/ES-Tabelle pro Modell sowie Quantile und Überschreitungen für das AIC-beste Modell; im Einzelmodus ein kompakter Block. `-format=plot` zeigt die Kennzahlen nicht an; sie stehen in Text- und JSON-Ausgabe (`models[].risk`).
 
+**Empirische Benchmarks (In-sample-Kalibrierung):** Zu jedem Modellwert liefert `-risk` den empirischen Gegenwert aus derselben Stichprobe: das Typ-7-Stichprobenquantil zu jedem Quantilniveau, den beobachteten Überschreitungsanteil `P̂(X > t)` zu jeder Schwelle und den Anteil der Beobachtungen über dem modellierten VaR (`empirical_exceedance` im JSON, `obs>VaR` im Text). Letzterer ist der In-sample-Backtest des VaR: für ein kalibriertes Modell sollte er nahe am Soll `1−α` liegen (z. B. 5 % bei α = 95 %). Die Werte sind deterministisch und in-sample — sie prüfen die Kalibrierung, keine Out-of-sample-Güte.
+
 ## Ausgabeformate
 
 ### `text` (Standard)
@@ -314,7 +316,7 @@ distfit fit werte.txt -format=json          # nur der AIC-Gewinner
 
 Startet ein lokales Dashboard auf `127.0.0.1` mit freiem Port, öffnet es im Standardbrowser und läuft bis `Strg+C`. Mit `-all` werden alle Kandidaten angezeigt, ohne `-all` nur das AIC-beste Modell. Die URL steht auf stderr, stdout bleibt leer. Anfragen mit einem anderen Host-Header als `127.0.0.1` oder `localhost` werden abgelehnt.
 
-Das Dashboard zeigt Histogramm, KDE, Dichte, empirische und theoretische CDF sowie Q-Q-Plots. Über Checkboxen lassen sich Modelle ein- und ausblenden. Das Feld „Klassen“ setzt die Histogrammklassen (1 bis 500); „Automatisch“ stellt die Freedman-Diaconis-Wahl wieder her. Das Feld „Glättung (× Silverman)“ setzt den KDE-Glättungsfaktor; ein leerer Wert bzw. „Automatisch“ stellt die Silverman-Bandbreite wieder her. Die Daten werden dafür über `GET /api/plot?bins=N&kde=F` neu berechnet.
+Das Dashboard zeigt Histogramm, KDE, Dichte, empirische und theoretische CDF, Survival-Kurven P(X > x) auf logarithmischer Skala sowie Q-Q-Plots. Über Checkboxen lassen sich Modelle ein- und ausblenden. Das Feld „Klassen“ setzt die Histogrammklassen (1 bis 500); „Automatisch“ stellt die Freedman-Diaconis-Wahl wieder her. Das Feld „Glättung (× Silverman)“ setzt den KDE-Glättungsfaktor; ein leerer Wert bzw. „Automatisch“ stellt die Silverman-Bandbreite wieder her. Die Daten werden dafür über `GET /api/plot?bins=N&kde=F` neu berechnet.
 
 ## Beispiele
 

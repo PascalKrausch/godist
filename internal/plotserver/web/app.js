@@ -26,6 +26,7 @@ const PALETTE = ["#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b
 const state = {
   pdf: null,
   cdf: null,
+  survival: null,
   qq: [],
   cf: null,
   cfFocus: null,
@@ -33,6 +34,7 @@ const state = {
   descriptiveBuilt: false,
   hidden: new Set(),
   togglesBuilt: false,
+  zeroRows: [],
   bins: null,
   kde: null,
 };
@@ -61,7 +63,7 @@ function seriesOptions(curve, color) {
   return opts;
 }
 
-function makeChart(element, x, curves, yLabel) {
+function makeChart(element, x, curves, yLabel, logY = false) {
   const data = [x, ...curves.map(curve => curve.y)];
 
   const series = [{}, ...curves.map((curve, i) => seriesOptions(curve, curve.color || PALETTE[i % PALETTE.length]))];
@@ -71,6 +73,8 @@ function makeChart(element, x, curves, yLabel) {
     height: 320,
     scales: {
       x: { time: false },
+      // Log-Skala: Nullwerte sind Lücken, Werte <= 0 werden nicht gezeichnet.
+      ...(logY ? { y: { distr: 3, log: 10 } } : {}),
     },
     axes: [
       { label: "x" },
@@ -144,6 +148,13 @@ function renderPDF(payload) {
   state.pdf = makeChart(document.querySelector("#pdf-chart"), payload.grid, curves, "Dichte");
 }
 
+function survivalCurves(payload) {
+  return [
+    { name: "Empirische Survival", y: payload.empirical_survival, stepped: true, color: "#000000" },
+    ...payload.models.map(model => ({ name: model.name, y: model.survival })),
+  ];
+}
+
 function renderCDF(payload) {
   const curves = cdfCurves(payload);
   if (state.cdf) {
@@ -153,13 +164,30 @@ function renderCDF(payload) {
   state.cdf = makeChart(document.querySelector("#cdf-chart"), payload.grid, curves, "F(x)");
 }
 
+function renderSurvival(payload) {
+  const curves = survivalCurves(payload);
+  if (state.survival) {
+    state.survival.setData([payload.grid, ...curves.map(curve => curve.y)]);
+    return;
+  }
+  state.survival = makeChart(document.querySelector("#survival-chart"), payload.grid, curves, "P(X > x)", true);
+}
+
+// bestModel liefert das Modell mit der kleinsten AIC; fehlende AIC zählt als unendlich.
+function bestModel(payload) {
+  let best = null;
+  for (const model of payload.models) {
+    if (!best || (model.metrics.aic ?? Infinity) < (best.metrics.aic ?? Infinity)) best = model;
+  }
+  return best;
+}
+
 function renderQQ(payload) {
   const container = document.querySelector("#qq-charts");
 
   if (state.qq.length === 0) {
     // Das Modell mit der kleinsten AIC ist standardmäßig aufgeklappt.
-    const best = payload.models.reduce((a, b) =>
-      (b.metrics.aic ?? Infinity) < (a.metrics.aic ?? Infinity) ? b : a);
+    const best = bestModel(payload);
     for (const model of payload.models) {
       const section = document.createElement("details");
       const summary = document.createElement("summary");
@@ -402,7 +430,7 @@ function setModelVisible(name, visible) {
     state.hidden.add(name);
   }
 
-  for (const chart of [state.pdf, state.cdf]) {
+  for (const chart of [state.pdf, state.cdf, state.survival]) {
     if (!chart) continue;
     const index = chart.series.findIndex(series => series.label === name);
     if (index > 0) chart.setSeries(index, { show: visible });
@@ -413,6 +441,10 @@ function setModelVisible(name, visible) {
   }
 
   for (const entry of state.summaryRows) {
+    if (entry.name === name) entry.row.hidden = !visible;
+  }
+
+  for (const entry of state.zeroRows) {
     if (entry.name === name) entry.row.hidden = !visible;
   }
 }
@@ -450,6 +482,42 @@ function renderSummary(payload) {
     row.hidden = state.hidden.has(model.name);
     body.append(row);
     state.summaryRows.push({ name: model.name, row });
+  }
+}
+
+// Die Nullmasse hängt nur von den Modellen ab, daher wird der Abschnitt einmal gefüllt.
+// Er erscheint nur, wenn Zero-Inflated-Modelle vorliegen; die Zeile "Empirisch" zeigt den Anteil der Nullen in den Daten.
+function renderZeroMass(payload) {
+  const zeroModels = payload.models.filter(model => model.zero_mass !== null);
+  document.querySelector("#zero-mass-panel").hidden = zeroModels.length === 0;
+  if (state.zeroRows.length > 0 || zeroModels.length === 0) return;
+
+  const container = document.querySelector("#zero-mass");
+  const rows = [{ name: "Empirisch", share: payload.empirical_zero_share, empirical: true }]
+    .concat(zeroModels.map(model => ({ name: model.name, share: model.zero_mass, empirical: false })));
+
+  for (const { name, share, empirical } of rows) {
+    const row = document.createElement("div");
+    const label = document.createElement("span");
+    const track = document.createElement("div");
+    const bar = document.createElement("div");
+    const value = document.createElement("span");
+
+    row.className = empirical ? "zero-row empirical" : "zero-row";
+    label.className = "zero-label";
+    track.className = "zero-track";
+    bar.className = "zero-bar";
+    value.className = "zero-value";
+
+    label.textContent = name;
+    bar.style.width = `${(share * 100).toFixed(2)}%`;
+    value.textContent = `${(share * 100).toFixed(1)} %`;
+
+    track.append(bar);
+    row.append(label, track, value);
+    row.hidden = !empirical && state.hidden.has(name);
+    container.append(row);
+    if (!empirical) state.zeroRows.push({ name, row });
   }
 }
 
@@ -492,12 +560,18 @@ function renderModelToggles(payload) {
   if (state.togglesBuilt) return;
   state.togglesBuilt = true;
 
+  // Standardmäßig ist nur das AIC-beste Modell sichtbar; die übrigen lassen sich über die Checkboxen einblenden.
+  const best = bestModel(payload);
+  for (const model of payload.models) {
+    if (model !== best) state.hidden.add(model.name);
+  }
+
   const container = document.querySelector("#model-toggles");
   for (const model of payload.models) {
     const label = document.createElement("label");
     const input = document.createElement("input");
     input.type = "checkbox";
-    input.checked = true;
+    input.checked = !state.hidden.has(model.name);
     input.addEventListener("change", () => setModelVisible(model.name, input.checked));
     label.append(input, model.name);
     container.append(label);
@@ -565,9 +639,11 @@ async function update(bins, kde) {
 
   renderModelToggles(payload);
   renderSummary(payload);
+  renderZeroMass(payload);
   renderDescriptive(payload);
   renderPDF(payload);
   renderCDF(payload);
+  renderSurvival(payload);
   renderQQ(payload);
   renderCullenFrey(payload);
   renderBinsControls(payload, bins);

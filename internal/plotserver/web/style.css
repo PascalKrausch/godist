@@ -200,3 +200,32 @@ main {
   margin-right: 0.35em;
   border-radius: 2px;
 }
+
+.zero-row {
+  display: grid;
+  grid-template-columns: minmax(8rem, max-content) 1fr 4.5rem;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.4rem 0;
+}
+
+.zero-track {
+  height: 0.9rem;
+  border-radius: 6px;
+  background: #8883;
+  overflow: hidden;
+}
+
+.zero-bar {
+  height: 100%;
+  background: #1f77b4;
+}
+
+.zero-row.empirical .zero-bar {
+  background: #555555;
+}
+
+.zero-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

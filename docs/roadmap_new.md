@@ -31,6 +31,7 @@ Der numerische Kern und die grundlegende Anwendungsarchitektur sind weitgehend i
 - **Performanceanalyse:** Laufzeitmessungen sowohl für die Gesamtanalyse als auch für einzelne Modellanpassungen.
 - **Bootstrap:** Parametrische und nichtparametrische Verfahren zur Untersuchung der Parameterunsicherheit und Berechnung von Konfidenzintervallen.
 - **Quantil- und Risikomaße:** Optional (`-risk`) Quantile, VaR und Expected Shortfall der oberen Tail sowie Überschreitungswahrscheinlichkeiten mit expliziter Endlichkeitsprüfung je Verteilung.
+- **Modelldiagnostik:** Hartigans Dip-Test (`-dip`), Silverman-Test der kritischen KDE-Bandbreite (`-silverman`), wiederholte Cross-Validation mit prädiktivem Log-Score (`-cv`), Akaike-Gewichte sowie ein Cullen-Frey-Diagramm im Dashboard. Details sind in `cli.md` dokumentiert.
 
 Bei typischen Datensatzgrößen von 1.000 bis 10.000 Beobachtungen reicht die Parameterschätzung einzelner Verteilungen von Mikrosekunden (geschlossene Formen wie Exponential oder Normal) bis zu Hunderten von Millisekunden (L-BFGS-Fitter wie SkewNormal, GEV oder BurrXII); der Gesamtlauf über alle Kandidaten braucht bei n = 10.000 etwa 0,1–0,2 s (Apple M3). Die tatsächliche Laufzeit hängt deutlich von Datengröße, Dateneigenschaften (Verteilung, Skalierung, Träger), Modellauswahl und Optimierungsverfahren ab — die L-BFGS-Fitter (SkewNormal, GEV, BurrXII, GeneralizedGamma) dominieren die Gesamtlaufzeit.
 
@@ -67,6 +68,14 @@ Als ergänzende statistische Diagnostik ist Hartigans Dip Test (Hartigan & Harti
 
 Langfristig könnte aus dieser Diagnostik eine separate Erweiterung für explizite Mischverteilungen entstehen.
 
+**Umsetzung (umgesetzt, mit Abweichungen)**
+
+- `-dip` (mit `-dip-simulations`, `-dip-seed`): Hartigans Dip-Test nach AS 217 in `pkg/distribution/hartigans_dip.go`, p-Wert per paralleler Monte-Carlo-Simulation.
+- `-silverman` (mit `-silverman-modes`, `-silverman-simulations`, `-silverman-seed`): Kritische Gauß-KDE-Bandbreite, bei der höchstens k Modi verbleiben, in `pkg/distribution/silverman.go`. Der p-Wert stammt aus einem geglätteten Bootstrap. Die Sensitivität der Modenzahl gegenüber der Bandbreite wird damit quantifiziert.
+- Dashboard: Die KDE wird mit Glättungsfaktor `h = kdeFactor × Silverman` berechnet (Eingabefeld `#kde-input`). Zusätzlich wird die KDE bei der kritischen Bandbreite gezeichnet.
+- **Abweichung:** Die KDE wird direkt ausgewertet (Gauß-Kern, Fenster ±3h in `internal/plot/payload.go`), nicht per FFT. Eine tabellarische Modenzählung über ein Bandbreitenraster gibt es nicht; die Bandbreite lässt sich im Dashboard interaktiv variieren.
+- Mischverteilungen sind weiterhin nicht umgesetzt.
+
 ### 2.2 Explorative Verteilungsdiagnostik – Cullen-Frey-Diagramm
 
 **Problemstellung**
@@ -95,6 +104,13 @@ Ergänzend könnte eine Bootstrap-Punktwolke die Stichprobenunsicherheit der emp
 - Die Position im Diagramm ist kein eindeutiges Identifikationsmerkmal einer Verteilungsfamilie.
 
 Das Cullen-Frey-Diagramm soll daher als exploratives Hilfsmittel zur Eingrenzung plausibler Modellkandidaten dienen, nicht als automatisches Auswahl- oder Ausschlusskriterium.
+
+**Umsetzung (umgesetzt)**
+
+- Dashboard-Ansicht „Cullen-Frey“ mit Skewness² auf der x-Achse und Pearson-Kurtosis auf der y-Achse (`buildCullenFrey` in `internal/plot/payload.go`). Die Familienkurven und Flächen sind in `pkg/distribution/cullenfrey.go` definiert.
+- Der empirische Punkt wird mit einer Bootstrap-Wolke der Momentverhältnisse gezeichnet (`stats.CullenFreyWithCloud` in `internal/stats/moment_bootstrap.go`).
+- Zero-Inflated-Familien (Präfix `ZI-`) erscheinen als Flächen über Basisparameter und Nullanteil (`pkg/distribution/cullenfrey_zi.go`). Damit werden die theoretischen Momente mit Punktmasse bei null berücksichtigt.
+- Familien ohne endliche Momente (Cauchy) sind nicht dargestellt. Familien mit Parent (z. B. Exponential auf Gamma) liegen auf der Kurve ihres Parents.
 
 ### 2.3 Modellunsicherheit – Akaike Weights
 
@@ -127,6 +143,12 @@ f_{\mathrm{avg}}(x)=\sum_i w_i f_i(x)
 Erweiterung der bisherigen eindimensionalen Modellrangliste um eine quantitative Einschätzung der Modellunsicherheit.
 
 Akaike Weights sind dabei keine absoluten Wahrscheinlichkeiten dafür, dass ein Modell wahr ist. Sie hängen von der betrachteten Modellmenge und der Vergleichbarkeit der verwendeten Likelihoods ab.
+
+**Umsetzung (Akaike Weights umgesetzt, modellgemittelte Verteilung offen)**
+
+- `akaikeWeights` in `internal/cli/report.go` berechnet die Gewichte aus den AIC-Werten. Sie erscheinen in der Modelltabelle (`-all`), als `models[].akaike_weight` im JSON und im Dashboard-Payload (`metrics.akaike_weight`).
+- Bei mehreren Modellen summieren sich die Gewichte auf 1. Bei einem einzelnen Modell entfällt das Gewicht.
+- **Offen:** Die modellgemittelte Verteilungsfunktion `f_avg(x)` ist nicht implementiert.
 
 ### 2.3.1 Cross-Validation
 
@@ -163,7 +185,13 @@ Als primäres Bewertungskriterium soll der mittlere prädiktive Log-Score (Out-o
 
 Cross-Validation soll die bestehenden AIC/BIC-Verfahren und Bootstrap-Analysen ergänzen, nicht ersetzen.
 
+**Umsetzung (umgesetzt)**
 
+- `-cv` (mit `-cv-folds`, `-cv-seed`, `-cv-model`): Wiederholte K-Fold-Cross-Validation mit mittlerem prädiktivem Log-Score als Bewertungskriterium (`pkg/distribution/cv.go`). Die Fold-Tasks laufen parallel.
+- Alle Kandidaten werden bei gleichem Seed anhand identischer Fold-Aufteilungen verglichen.
+- Trägerverletzungen zählen als `out_of_support` und fließen nicht in den Score ein. Fehlgeschlagene Fits zählen als `failed`. Es gilt `scored + failed + out_of_support = requested`.
+- Ausgabe im Textbericht und als `models[].cv` im JSON (siehe `json.md`).
+- **Offen:** Intervallbasierte prädiktive Bewertung für gerundete oder diskretisierte Messwerte.
 
 ### 2.4 Zensierte und trunkierte Daten
 
@@ -251,6 +279,12 @@ QQ- und CDF-Plots bleiben als eigenständige Diagnostikansichten erhalten.
 **Ziel**
 
 Verbesserung der Interpretierbarkeit und Reduktion visueller Komplexität, ohne den Informationsumfang der Anwendung einzuschränken.
+
+**Umsetzung (umgesetzt)**
+
+- Umgesetzt: Im Dashboard ist standardmäßig nur das AIC-beste Modell sichtbar. Alle übrigen Modelle werden beim ersten Laden in `renderModelToggles` (`internal/plotserver/web/app.js`) ausgeblendet und lassen sich über die Checkboxen einzeln zuschalten. Histogramm und KDE bleiben immer sichtbar. QQ-Abschnitte und Zeilen der Modellübersicht folgen dem Toggle. Der QQ-Plot des AIC-besten Modells ist aufgeklappt.
+- Umgesetzt: Die Nullwertmasse wird separat im Abschnitt "Nullmasse · P(X = 0)" dargestellt. Er zeigt den empirischen Nullanteil (`empirical_zero_share`) und die Punktmasse jedes Zero-Inflated-Modells (`models[].zero_mass`, Go-Seite `internal/plot/payload.go`). Der Abschnitt erscheint nur, wenn ZI-Modelle vorliegen.
+- QQ- und CDF-Plots bleiben als eigenständige Diagnostikansichten erhalten.
 
 ---
 

@@ -280,19 +280,19 @@ func writeRiskSection(w io.Writer, models []FitRow) {
 	levels := entries[0].risk.TailRisk
 	headers := []string{"Model"}
 	for _, tr := range levels {
-		headers = append(headers, fmt.Sprintf("%.0f%% VaR", tr.Confidence*100), fmt.Sprintf("%.0f%% ES", tr.Confidence*100))
+		headers = append(headers, fmt.Sprintf("%.0f%% VaR", tr.Confidence*100), fmt.Sprintf("%.0f%% ES", tr.Confidence*100), fmt.Sprintf("%.0f%% obs>VaR", tr.Confidence*100))
 	}
 	rows := make([][]string, 0, len(entries))
 	for _, e := range entries {
 		row := []string{e.model.Name}
 		for _, tr := range e.risk.TailRisk {
-			row = append(row, formatNullable(tr.VaR), formatES(tr))
+			row = append(row, formatNullable(tr.VaR), formatES(tr), formatNullable(tr.EmpiricalExceedance))
 		}
 		rows = append(rows, row)
 	}
 
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "Risk measures (upper tail, model-based)")
+	fmt.Fprintln(w, "Risk measures (upper tail, model-based; obs>VaR = empirical share of observations above VaR)")
 	fmt.Fprintln(w, "-------------------------")
 	writeTable(w, headers, rows)
 
@@ -309,18 +309,18 @@ func writeRiskSection(w io.Writer, models []FitRow) {
 		fmt.Fprintln(w, "Quantiles (best fit)")
 		qRows := make([][]string, 0, len(best.risk.Quantiles))
 		for _, q := range best.risk.Quantiles {
-			qRows = append(qRows, []string{fmt.Sprintf("%.4g", q.P*100) + "%", formatNullable(q.Value)})
+			qRows = append(qRows, []string{fmt.Sprintf("%.4g", q.P*100) + "%", formatNullable(q.Value), formatNullable(q.Empirical)})
 		}
-		writeTable(w, []string{"Level", "Quantile"}, qRows)
+		writeTable(w, []string{"Level", "Quantile", "Empirical"}, qRows)
 	}
 	if len(best.risk.Exceedances) > 0 {
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Exceedance probabilities P(X > t) (best fit)")
 		xRows := make([][]string, 0, len(best.risk.Exceedances))
 		for _, x := range best.risk.Exceedances {
-			xRows = append(xRows, []string{fmt.Sprintf("%.4g", x.Threshold), formatNullable(x.Probability)})
+			xRows = append(xRows, []string{fmt.Sprintf("%.4g", x.Threshold), formatNullable(x.Probability), formatNullable(x.Empirical)})
 		}
-		writeTable(w, []string{"Threshold", "Probability"}, xRows)
+		writeTable(w, []string{"Threshold", "Probability", "Empirical"}, xRows)
 	}
 	fmt.Fprintln(w)
 }
@@ -454,20 +454,20 @@ func writeRiskBlock(w io.Writer, risk *distribution.RiskResult) {
 	if len(risk.TailRisk) == 0 && len(risk.Quantiles) == 0 && len(risk.Exceedances) == 0 {
 		return
 	}
-	fmt.Fprintln(w, "Risikokennzahlen (obere Tail, modellbasiert)")
+	fmt.Fprintln(w, "Risikokennzahlen (obere Tail, modellbasiert; obs>VaR = empirischer Anteil der Beobachtungen über VaR)")
 	for _, tr := range risk.TailRisk {
-		fmt.Fprintf(w, "  %.0f%%: VaR = %s, ES = %s\n",
-			tr.Confidence*100, formatNullable(tr.VaR), formatES(tr))
+		fmt.Fprintf(w, "  %.0f%%: VaR = %s, ES = %s, obs>VaR = %s\n",
+			tr.Confidence*100, formatNullable(tr.VaR), formatES(tr), formatNullable(tr.EmpiricalExceedance))
 	}
 	if len(risk.Quantiles) > 0 {
 		parts := make([]string, 0, len(risk.Quantiles))
 		for _, q := range risk.Quantiles {
-			parts = append(parts, fmt.Sprintf("%.4g→%s", q.P*100, formatNullable(q.Value)))
+			parts = append(parts, fmt.Sprintf("%.4g→%s (emp. %s)", q.P*100, formatNullable(q.Value), formatNullable(q.Empirical)))
 		}
 		fmt.Fprintf(w, "  Quantile:    %s\n", strings.Join(parts, ", "))
 	}
 	for _, x := range risk.Exceedances {
-		fmt.Fprintf(w, "  P(X > %s) = %s\n", formatStat(x.Threshold), formatNullable(x.Probability))
+		fmt.Fprintf(w, "  P(X > %s) = %s (emp. %s)\n", formatStat(x.Threshold), formatNullable(x.Probability), formatNullable(x.Empirical))
 	}
 }
 

@@ -564,10 +564,10 @@ func validateRiskFlags(fs *flag.FlagSet, enabled bool, cfg distribution.RiskConf
 	return nil
 }
 
-// applyRisk berechnet die Risiko-Kennzahlen für die gewählten Modelle und hängt
-// das Ergebnis an FitResult.Risk. scope "best" beschränkt auf das Modell mit dem
-// kleinsten AIC, "all" auf alle erfolgreichen Fits.
-func applyRisk(results []distribution.FitResult, cfg distribution.RiskConfig, scope string, stderr io.Writer) {
+// applyRisk berechnet die Risiko-Kennzahlen samt empirischer Benchmarks für die
+// gewählten Modelle und hängt das Ergebnis an FitResult.Risk. scope "best"
+// beschränkt auf das Modell mit dem kleinsten AIC, "all" auf alle erfolgreichen Fits.
+func applyRisk(results []distribution.FitResult, data []float64, cfg distribution.RiskConfig, scope string, stderr io.Writer) {
 	if len(cfg.QuantileLevels)+len(cfg.ConfidenceLevels)+len(cfg.Thresholds) == 0 {
 		return
 	}
@@ -586,7 +586,7 @@ func applyRisk(results []distribution.FitResult, cfg distribution.RiskConfig, sc
 		idxs = []int{best}
 	}
 	for _, i := range idxs {
-		res, err := distribution.ComputeRisk(results[i].Dist, cfg)
+		res, err := distribution.ComputeRiskWithEmpirical(results[i].Dist, data, cfg)
 		if err != nil {
 			fmt.Fprintf(stderr, "Warnung: Risiko-Kennzahlen für %s fehlgeschlagen: %v\n", results[i].Name, err)
 			continue
@@ -665,7 +665,7 @@ func runAll(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, f
 	}
 	applyBootstrap(results, fitters, ds.Values, bootCfg, bootScope, stderr)
 	applyCV(results, fitters, ds.Values, cvCfg, cvScope, stderr)
-	applyRisk(results, riskCfg, riskScope, stderr)
+	applyRisk(results, ds.Values, riskCfg, riskScope, stderr)
 	totalDuration := time.Since(start)
 
 	if format == "plot" {
@@ -739,7 +739,7 @@ func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, 
 	}
 	applyBootstrap(results, fitters, ds.Values, bootCfg, "best", stderr)
 	applyCV(results, fitters, ds.Values, cvCfg, "best", stderr)
-	applyRisk(results, riskCfg, "best", stderr)
+	applyRisk(results, ds.Values, riskCfg, "best", stderr)
 	result := results[best]
 	totalDuration := time.Since(start)
 

@@ -84,8 +84,12 @@ type ModelPlot struct {
 	Metrics Metrics    `json:"metrics"`
 	PDF     []*float64 `json:"pdf"`
 	CDF     []*float64 `json:"cdf"`
+	// Survival ist P(X > x) auf dem Raster; nil für Werte <= 0, die sich auf logarithmischer Skala nicht darstellen lassen.
+	Survival []*float64 `json:"survival"`
 	// QQ: X = theoretisches Quantil, Y = empirisches Quantil.
 	QQ Series `json:"qq"`
+	// ZeroMass ist die modellierte Punktmasse P(X = 0); nil für Modelle ohne Nullmasse.
+	ZeroMass *float64 `json:"zero_mass"`
 }
 
 // CFShapePlot ist eine Familienkurve, Fläche oder ein Punkt im Cullen-Frey-Diagramm.
@@ -121,8 +125,12 @@ type Payload struct {
 	KDE           KDE                               `json:"kde"`
 	SilvermanTest *distribution.SilvermanTestResult `json:"silverman_test,omitempty"`
 	ECDF          []float64                         `json:"ecdf"`
-	Models        []ModelPlot                       `json:"models"`
-	CullenFrey    *CullenFrey                       `json:"cullen_frey,omitempty"`
+	// EmpiricalSurvival ist der Anteil der Werte > x auf dem Raster; nil, wenn kein Wert darüber liegt.
+	EmpiricalSurvival []*float64 `json:"empirical_survival"`
+	// EmpiricalZeroShare ist der Anteil der exakten Nullen in den Daten.
+	EmpiricalZeroShare float64     `json:"empirical_zero_share"`
+	Models             []ModelPlot `json:"models"`
+	CullenFrey         *CullenFrey `json:"cullen_frey,omitempty"`
 }
 
 // MaxBins ist die größte zulässige Klassenanzahl des Histogramms.
@@ -150,12 +158,14 @@ func BuildPayloadWithBins(values []float64, models []Model, bins int, kdeFactor 
 	if len(sorted) == 0 {
 		return payload
 	}
+	payload.EmpiricalZeroShare = zeroShare(sorted)
 	if bins <= 0 {
 		bins = FreedmanDiaconisBins(sorted)
 	}
 	payload.Histogram = NewHistogram(sorted, min(bins, maxBins))
 	payload.Grid = buildGrid(sorted, payload.Histogram.Edges)
 	payload.ECDF = ecdfOnGrid(sorted, payload.Grid)
+	payload.EmpiricalSurvival = empiricalSurvivalOnGrid(sorted, payload.Grid)
 	payload.Histogram.GridDensity = histogramOnGrid(payload.Histogram, payload.Grid)
 	payload.KDE = newKDE(sorted, payload.Grid, payload.Descriptive.StdDev, kdeFactor)
 	if silverman != nil {
@@ -169,12 +179,14 @@ func BuildPayloadWithBins(values []float64, models []Model, bins int, kdeFactor 
 		metrics := newMetrics(m.Metrics)
 		metrics.AkaikeWeight = m.AkaikeWeight
 		payload.Models = append(payload.Models, ModelPlot{
-			Name:    m.Name,
-			Params:  modelParams(m.Dist),
-			Metrics: metrics,
-			PDF:     evalOnGrid(payload.Grid, m.Dist.PDF),
-			CDF:     evalOnGrid(payload.Grid, m.Dist.CDF),
-			QQ:      NewQQ(sorted, m.Dist),
+			Name:     m.Name,
+			Params:   modelParams(m.Dist),
+			Metrics:  metrics,
+			PDF:      evalOnGrid(payload.Grid, m.Dist.PDF),
+			CDF:      evalOnGrid(payload.Grid, m.Dist.CDF),
+			Survival: positiveOnGrid(payload.Grid, modelSurvival(m.Dist)),
+			QQ:       NewQQ(sorted, m.Dist),
+			ZeroMass: zeroMass(m.Dist),
 		})
 	}
 	if !hasZeroInflatedModel(models) {
@@ -182,6 +194,23 @@ func BuildPayloadWithBins(values []float64, models []Model, bins int, kdeFactor 
 		payload.CullenFrey = &cf
 	}
 	return payload
+}
+
+// zeroShare liefert den Anteil exakter Nullen an den (sortierten) Werten.
+func zeroShare(sorted []float64) float64 {
+	first := sort.SearchFloat64s(sorted, 0)
+	past := sort.Search(len(sorted), func(i int) bool { return sorted[i] > 0 })
+	return float64(past-first) / float64(len(sorted))
+}
+
+// zeroMass liefert P(X = 0) für Zero-Inflated-Verteilungen, sonst nil.
+func zeroMass(d distribution.ContinuousDistribution) *float64 {
+	zi, ok := d.(distribution.ZeroInflated)
+	if !ok {
+		return nil
+	}
+	p := zi.PZero
+	return &p
 }
 
 // hasZeroInflatedModel erkennt Zero-Inflated-Kandidaten am Präfix "ZI-" (vgl. ZeroInflatedFitter.Name).
@@ -324,6 +353,41 @@ func ecdfOnGrid(sorted, grid []float64) []float64 {
 	out := make([]float64, len(grid))
 	for i, x := range grid {
 		out[i] = float64(sort.Search(len(sorted), func(k int) bool { return sorted[k] > x })) / n
+	}
+	return out
+}
+
+// empiricalSurvivalOnGrid wertet die empirische Überschreitungswahrscheinlichkeit P(X > x) auf dem Raster aus.
+// Werte ohne Überschreitung (z. B. am Maximum) sind nil, da sie auf logarithmischer Skala nicht darstellbar sind.
+func empiricalSurvivalOnGrid(sorted, grid []float64) []*float64 {
+	n := len(sorted)
+	out := make([]*float64, len(grid))
+	for i, x := range grid {
+		above := n - sort.Search(n, func(k int) bool { return sorted[k] > x })
+		if above > 0 {
+			v := float64(above) / float64(n)
+			out[i] = &v
+		}
+	}
+	return out
+}
+
+// modelSurvival wählt die Überschreitungsfunktion eines Modells: die eigene Survival-Funktion, falls vorhanden,
+// sonst 1 − CDF. Letzteres verliert in den Tails an Genauigkeit.
+func modelSurvival(dist distribution.ContinuousDistribution) func(float64) float64 {
+	if s, ok := dist.(distribution.SurvivalDistribution); ok {
+		return s.Survival
+	}
+	return func(x float64) float64 { return 1 - dist.CDF(x) }
+}
+
+// positiveOnGrid wertet f auf dem Raster aus. Nicht endliche Werte und Werte <= 0 werden zu null.
+func positiveOnGrid(grid []float64, f func(float64) float64) []*float64 {
+	out := make([]*float64, len(grid))
+	for i, x := range grid {
+		if v := f(x); v > 0 && !math.IsInf(v, 0) {
+			out[i] = &v
+		}
 	}
 	return out
 }

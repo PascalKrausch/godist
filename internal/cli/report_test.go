@@ -199,15 +199,15 @@ func TestWriteSummaryWithOptionalSections(t *testing.T) {
 func TestWriteTextReportRiskSection(t *testing.T) {
 	risk := &distribution.RiskResult{
 		Quantiles: []distribution.QuantilePoint{
-			{P: 0.5, Value: ptr(2.0)},
-			{P: 0.99, Value: ptr(4.5)},
+			{P: 0.5, Value: ptr(2.0), Empirical: ptr(1.9)},
+			{P: 0.99, Value: ptr(4.5), Empirical: ptr(4.4)},
 		},
 		TailRisk: []distribution.TailRiskPoint{
-			{Confidence: 0.95, VaR: ptr(3.5), ExpectedShortfall: ptr(4.2), ESStatus: distribution.ESStatusOK},
-			{Confidence: 0.99, VaR: ptr(4.5), ExpectedShortfall: nil, ESStatus: distribution.ESStatusInfinite},
+			{Confidence: 0.95, VaR: ptr(3.5), ExpectedShortfall: ptr(4.2), ESStatus: distribution.ESStatusOK, EmpiricalExceedance: ptr(0.07)},
+			{Confidence: 0.99, VaR: ptr(4.5), ExpectedShortfall: nil, ESStatus: distribution.ESStatusInfinite, EmpiricalExceedance: ptr(0.02)},
 		},
 		Exceedances: []distribution.ExceedancePoint{
-			{Threshold: 5, Probability: ptr(0.012)},
+			{Threshold: 5, Probability: ptr(0.012), Empirical: ptr(0.02)},
 		},
 	}
 	report := BuildFitReport(
@@ -234,11 +234,13 @@ func TestWriteTextReportRiskSection(t *testing.T) {
 	}
 	out := buf.String()
 	for _, want := range []string{
-		"Risk measures (upper tail, model-based)",
+		"Risk measures (upper tail, model-based",
 		"95% VaR",
 		"99% ES",
+		"obs>VaR",
 		"∞",
 		"Quantiles (best fit)",
+		"Empirical",
 		"Exceedance probabilities P(X > t) (best fit)",
 		"0.012",
 	} {
@@ -255,7 +257,7 @@ func TestWriteTextReportRiskSection(t *testing.T) {
 func TestWriteSummaryWithRisk(t *testing.T) {
 	risk := &distribution.RiskResult{
 		TailRisk: []distribution.TailRiskPoint{
-			{Confidence: 0.95, VaR: ptr(3.5), ExpectedShortfall: ptr(4.2), ESStatus: distribution.ESStatusOK},
+			{Confidence: 0.95, VaR: ptr(3.5), ExpectedShortfall: ptr(4.2), ESStatus: distribution.ESStatusOK, EmpiricalExceedance: ptr(0.07)},
 		},
 	}
 
@@ -270,7 +272,7 @@ func TestWriteSummaryWithRisk(t *testing.T) {
 		nil, nil, risk, nil, nil,
 	)
 	out := buf.String()
-	for _, want := range []string{"Risikokennzahlen (obere Tail", "95%: VaR =", "ES ="} {
+	for _, want := range []string{"Risikokennzahlen (obere Tail", "95%: VaR =", "ES =", "obs>VaR = 0.07"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Zusammenfassung enthält %q nicht:\n%s", want, out)
 		}
