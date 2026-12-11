@@ -125,13 +125,13 @@ func tailRiskPoint(dist ContinuousDistribution, alpha float64) TailRiskPoint {
 	return point
 }
 
-// exceedancePoint berechnet P(X > t) = 1 − F(t) und klemmt das Ergebnis auf [0, 1].
+// exceedancePoint berechnet P(X > t) und klemmt das Ergebnis auf [0, 1].
+// Die Survival-Funktion vermeidet im Tail die Auslöschung von 1 − F(t).
 func exceedancePoint(dist ContinuousDistribution, threshold float64) ExceedancePoint {
-	cdf := dist.CDF(threshold)
-	if !IsFinite(cdf) {
+	p := survival(dist, threshold)
+	if !IsFinite(p) {
 		return ExceedancePoint{Threshold: threshold, Probability: nil}
 	}
-	p := 1 - cdf
 	if p < 0 {
 		p = 0
 	}
@@ -314,13 +314,31 @@ func rayleighParamsValid(r Rayleigh) bool {
 // (β = 1/Shape für Pareto, β = ξ für die GEV, β = 1/ν für die Student-t-Verteilung;
 // β < 1 ist genau die Bedingung für ein endliches Expected Shortfall). Die
 // Substitution r = w^m mit m = 1/(1−β) entfernt die Singularität: der Integrand
-// m·w^(m−1)·Q(1−w^m) bleibt bei w → 0 endlich. β wird numerisch aus zwei
-// Quantilwerten nahe u = 1 geschätzt; bei leichten Tails oder endlichem
-// Träger ist β ≈ 0 und m ≈ 1.
+// m·w^(m−1)·Q(1−w^m) bleibt bei w → 0 endlich.
+//
+// Bei exakt bekanntem β wird das Teilintervall r < tailCutoff analytisch über
+// ∫_0^c C·r^(−β) dr = m·C·c^(1/m) integriert: u = 1 − r verliert in float64 unterhalb
+// von ~1e-10 jede Genauigkeit, und dort liegt der Großteil der Singularität.
 func quantileTailIntegral(dist ContinuousDistribution, alpha float64) (float64, bool) {
 	m, cTail := tailParameters(dist)
-	radius := math.Pow(1-alpha, 1/m)
+	rTail := 1 - alpha
+	if _, exact := dist.(TailIndexer); !exact || m == 1 {
+		return integrateQuantileTail(dist, m, cTail, 0, rTail)
+	}
+	cut := math.Min(rTail, tailCutoff)
+	analytic := m * cTail * math.Pow(cut, 1/m)
+	if cut >= rTail {
+		return analytic, true
+	}
+	rest, ok := integrateQuantileTail(dist, m, cTail, cut, rTail)
+	return analytic + rest, ok
+}
 
+// tailCutoff ist die Grenze, unterhalb derer das Quantil-Integral analytisch genähert wird.
+const tailCutoff = 1e-8
+
+// integrateQuantileTail berechnet ∫_{rLo}^{rHi} Q(1−r) dr in der Substitution r = w^m.
+func integrateQuantileTail(dist ContinuousDistribution, m, cTail, rLo, rHi float64) (float64, bool) {
 	integrand := func(w float64) float64 {
 		r := math.Pow(w, m)
 		u := 1 - r
@@ -338,32 +356,40 @@ func quantileTailIntegral(dist ContinuousDistribution, alpha float64) (float64, 
 		}
 		return m * math.Pow(w, m-1) * q
 	}
-	return deIntegrate(integrand, 0, radius)
+	return deIntegrate(integrand, math.Pow(rLo, 1/m), math.Pow(rHi, 1/m))
 }
 
-// tailParameters schätzt den Tail-Index β aus Q(1−10⁻³) und Q(1−10⁻⁶) und liefert
-// die Substitutionspotenz m = 1/(1−β) sowie die Tail-Konstante C mit
-// Q(1−r) ≈ C·r^(−β) für den unterlaufenden Randbereich. Ohne erkennbaren Tail
-// (β ≈ 0, z. B. endlicher Träger oder Normalverteilung) ist m = 1 und C = Q(1−10⁻⁶).
-// β wird auf 0.95 begrenzt: näher an der kritischen Schwelle β = 1 divergiert das
-// Expected Shortfall ohnehin und die Substitution kann den integrablen Bereich
-// nicht mehr auflösen.
+// tailParameters liefert die Substitutionspotenz m = 1/(1−β) und die Tail-Konstante C
+// mit Q(1−r) ≈ C·r^(−β) für den unterlaufenden Randbereich. β ist exakt, falls die
+// Verteilung TailIndexer implementiert; sonst wird es aus Q(1−10⁻³) und Q(1−10⁻⁶)
+// geschätzt. Ohne erkennbaren Tail (β ≈ 0, z. B. endlicher Träger oder Normalverteilung)
+// ist m = 1 und C = Q(1−10⁻⁶). β ist auf 1 − 10⁻³ begrenzt: darüber ist m > 10³,
+// und die Substitution löst den Integranden nicht mehr auf.
 func tailParameters(dist ContinuousDistribution) (m, cTail float64) {
 	const (
-		u1 = 1 - 1e-3
-		u2 = 1 - 1e-6
+		u1      = 1 - 1e-3
+		u2      = 1 - 1e-6
+		betaMax = 1 - 1e-3
 	)
 	q1 := dist.Quantile(u1)
 	q2 := dist.Quantile(u2)
-	if !(q1 > 0) || !IsFinite(q2) || !(q2 > q1) {
-		return 1, math.Max(q2, 0)
+	var beta float64
+	if ti, ok := dist.(TailIndexer); ok {
+		if !IsFinite(q2) {
+			return 1, math.Max(q2, 0)
+		}
+		beta = ti.TailIndex()
+	} else {
+		if !(q1 > 0) || !IsFinite(q2) || !(q2 > q1) {
+			return 1, math.Max(q2, 0)
+		}
+		beta = math.Log(q2/q1) / math.Log((1-u1)/(1-u2))
 	}
-	beta := math.Log(q2/q1) / math.Log((1-u1)/(1-u2))
 	if beta <= 0 {
 		return 1, q2
 	}
-	if beta > 0.95 {
-		beta = 0.95
+	if beta > betaMax {
+		beta = betaMax
 	}
 	// C = q2 · r2^β mit r2 = 1 − u2 = 10⁻⁶
 	c := q2 * math.Pow(1-u2, beta)
