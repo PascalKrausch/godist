@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -77,6 +78,11 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	cvFolds := fs.Int("cv-folds", 5, "Folds pro Cross-Validation-Wiederholung")
 	cvSeed := fs.Uint64("cv-seed", 0, "Seed für reproduzierbare CV-Läufe (0 = zufällig, wird auf stderr ausgegeben)")
 	cvModel := fs.String("cv-model", "best", "Für welche Modelle CV läuft: best, all oder eine Zahl (Top-N nach AIC)")
+	risk := fs.Bool("risk", false, "Quantil-, VaR/ES- (obere Tail) und Überschreitungskennzahlen für die angepassten Verteilungen berechnen")
+	riskQuantiles := fs.String("risk-quantiles", "0.01,0.05,0.25,0.5,0.75,0.9,0.95,0.99,0.999", "Quantilniveaus für -risk, kommasepariert (Werte in (0, 1))")
+	riskConfidence := fs.String("risk-confidence", "0.95,0.99", "Konfidenzniveaus für VaR und Expected Shortfall, kommasepariert (Werte in (0, 1))")
+	riskThresholds := fs.String("risk-thresholds", "", "Schwellenwerte für Überschreitungswahrscheinlichkeiten P(X > t), kommasepariert (leer = keine)")
+	riskModel := fs.String("risk-model", "all", "Für welche Modelle Risiko-Kennzahlen laufen: best oder all")
 
 	positional, err := parseArgs(fs, args)
 	if err != nil {
@@ -105,6 +111,13 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	}
 	if err == nil {
 		err = validateCVFlags(fs, *cv, *cvFolds, *cvModel)
+	}
+	var riskCfg distribution.RiskConfig
+	if err == nil {
+		riskCfg, err = buildRiskConfig(*risk, *riskQuantiles, *riskConfidence, *riskThresholds)
+	}
+	if err == nil {
+		err = validateRiskFlags(fs, *risk, riskCfg, *riskModel)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler: %v\n\n", err)
@@ -192,9 +205,9 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 			cvCfg.Repeats, cvCfg.Folds, cvCfg.Seed, *cvModel)
 	}
 	if *allModels {
-		return runAll(stdout, stderr, ds, filePath, *format, fitters, bootCfg, *bootstrapModel, cvCfg, *cvModel, dipReport, silvermanReport, silvermanResult)
+		return runAll(stdout, stderr, ds, filePath, *format, fitters, bootCfg, *bootstrapModel, cvCfg, *cvModel, riskCfg, *riskModel, dipReport, silvermanReport, silvermanResult)
 	}
-	return runBest(stdout, stderr, ds, filePath, *format, fitters, bootCfg, cvCfg, dipReport, silvermanReport, silvermanResult)
+	return runBest(stdout, stderr, ds, filePath, *format, fitters, bootCfg, cvCfg, riskCfg, dipReport, silvermanReport, silvermanResult)
 }
 
 // selectFitters übersetzt die Auswahl-Flags in Kandidaten. -distribution ist ein Sonderfall
@@ -476,6 +489,112 @@ func applyBootstrap(results []distribution.FitResult, fitters []distribution.Fit
 	}
 }
 
+// buildRiskConfig parst die -risk-Listen in eine RiskConfig. Ohne -risk wird die
+// Standardkonfiguration geliefert, die später ignoriert wird.
+func buildRiskConfig(enabled bool, quantiles, confidence, thresholds string) (distribution.RiskConfig, error) {
+	if !enabled {
+		return distribution.RiskConfig{}, nil
+	}
+	q, err := parseFloatList(quantiles)
+	if err != nil {
+		return distribution.RiskConfig{}, fmt.Errorf("-risk-quantiles: %w", err)
+	}
+	c, err := parseFloatList(confidence)
+	if err != nil {
+		return distribution.RiskConfig{}, fmt.Errorf("-risk-confidence: %w", err)
+	}
+	th, err := parseFloatList(thresholds)
+	if err != nil {
+		return distribution.RiskConfig{}, fmt.Errorf("-risk-thresholds: %w", err)
+	}
+	return distribution.RiskConfig{QuantileLevels: q, ConfidenceLevels: c, Thresholds: th}, nil
+}
+
+// parseFloatList parst eine kommaseparierte Liste endlicher Zahlen; Leerzeichen
+// werden toleriert, leere Einträge und nicht-endliche Werte sind ein Fehler.
+// Ein leerer String ergibt nil.
+func parseFloatList(s string) ([]float64, error) {
+	if strings.TrimSpace(s) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(s, ",")
+	out := make([]float64, 0, len(parts))
+	for _, part := range parts {
+		v, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+		if err != nil {
+			return nil, fmt.Errorf("ungültiger Wert %q", part)
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, fmt.Errorf("ungültiger Wert %q (nicht endlich)", part)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// validateRiskFlags prüft die Risiko-Optionen. Wie bei -bootstrap sind die
+// Unteroptionen ohne -risk ein Aufruffehler; die Niveaus müssen in (0, 1) liegen.
+func validateRiskFlags(fs *flag.FlagSet, enabled bool, cfg distribution.RiskConfig, scope string) error {
+	if !enabled {
+		var stray []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "risk-quantiles", "risk-confidence", "risk-thresholds", "risk-model":
+				stray = append(stray, "-"+f.Name)
+			}
+		})
+		if len(stray) > 0 {
+			return fmt.Errorf("%s erfordert -risk", strings.Join(stray, ", "))
+		}
+		return nil
+	}
+	if scope != "best" && scope != "all" {
+		return fmt.Errorf("ungültiges -risk-model %q (erlaubt: best, all)", scope)
+	}
+	for _, p := range cfg.QuantileLevels {
+		if p <= 0 || p >= 1 {
+			return fmt.Errorf("ungültiges Quantilniveau %v in -risk-quantiles (erlaubt: Werte in (0, 1))", p)
+		}
+	}
+	for _, a := range cfg.ConfidenceLevels {
+		if a <= 0 || a >= 1 {
+			return fmt.Errorf("ungültiges Konfidenzniveau %v in -risk-confidence (erlaubt: Werte in (0, 1))", a)
+		}
+	}
+	return nil
+}
+
+// applyRisk berechnet die Risiko-Kennzahlen für die gewählten Modelle und hängt
+// das Ergebnis an FitResult.Risk. scope "best" beschränkt auf das Modell mit dem
+// kleinsten AIC, "all" auf alle erfolgreichen Fits.
+func applyRisk(results []distribution.FitResult, cfg distribution.RiskConfig, scope string, stderr io.Writer) {
+	if len(cfg.QuantileLevels)+len(cfg.ConfidenceLevels)+len(cfg.Thresholds) == 0 {
+		return
+	}
+	idxs := make([]int, 0, len(results))
+	if scope == "all" {
+		for i := range results {
+			idxs = append(idxs, i)
+		}
+	} else {
+		best := 0
+		for i := range results {
+			if results[i].Metrics.AIC < results[best].Metrics.AIC {
+				best = i
+			}
+		}
+		idxs = []int{best}
+	}
+	for _, i := range idxs {
+		res, err := distribution.ComputeRisk(results[i].Dist, cfg)
+		if err != nil {
+			fmt.Fprintf(stderr, "Warnung: Risiko-Kennzahlen für %s fehlgeschlagen: %v\n", results[i].Name, err)
+			continue
+		}
+		results[i].Risk = &res
+	}
+}
+
 // applyCV führt die Cross-Validation für die gewählten Modelle aus und hängt
 // das Ergebnis an FitResult.CV. scope "best" beschränkt auf das Modell mit dem
 // kleinsten AIC, "all" auf alle erfolgreichen Fits, eine Zahl n auf die n
@@ -537,7 +656,7 @@ func cvScopeIndices(results []distribution.FitResult, scope string) []int {
 }
 
 // runAll vergleicht alle Verteilungen und gibt den Bericht aus.
-func runAll(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, bootScope string, cvCfg distribution.CVConfig, cvScope string, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
+func runAll(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, bootScope string, cvCfg distribution.CVConfig, cvScope string, riskCfg distribution.RiskConfig, riskScope string, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
 	start := time.Now()
 	results, failures, err := distribution.SelectAllModelsFromFitters(ds.Values, fitters)
 	if err != nil {
@@ -546,6 +665,7 @@ func runAll(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, f
 	}
 	applyBootstrap(results, fitters, ds.Values, bootCfg, bootScope, stderr)
 	applyCV(results, fitters, ds.Values, cvCfg, cvScope, stderr)
+	applyRisk(results, riskCfg, riskScope, stderr)
 	totalDuration := time.Since(start)
 
 	if format == "plot" {
@@ -600,7 +720,7 @@ func runPlot(stderr io.Writer, values []float64, results []distribution.FitResul
 
 // runBest gibt nur das AIC-beste Modell aus. Mit -format=json erscheint es als
 // einziger Eintrag im JSON-Bericht, mit -format=plot als einziges Dashboard-Modell.
-func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, cvCfg distribution.CVConfig, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
+func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, cvCfg distribution.CVConfig, riskCfg distribution.RiskConfig, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
 	start := time.Now()
 	results, failures, err := distribution.SelectAllModelsFromFitters(ds.Values, fitters)
 	if err != nil {
@@ -619,6 +739,7 @@ func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, 
 	}
 	applyBootstrap(results, fitters, ds.Values, bootCfg, "best", stderr)
 	applyCV(results, fitters, ds.Values, cvCfg, "best", stderr)
+	applyRisk(results, riskCfg, "best", stderr)
 	result := results[best]
 	totalDuration := time.Since(start)
 
@@ -640,7 +761,7 @@ func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, 
 		return exitOK
 	}
 
-	cli.WriteSummary(stdout, result.Dist, result.Metrics, ds.Column, stats.Describe(ds.Values), len(ds.Discarded), result.Bootstrap, result.CV, dip, silverman)
+	cli.WriteSummary(stdout, result.Dist, result.Metrics, ds.Column, stats.Describe(ds.Values), len(ds.Discarded), result.Bootstrap, result.CV, result.Risk, dip, silverman)
 	return exitOK
 }
 

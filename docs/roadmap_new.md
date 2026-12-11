@@ -30,6 +30,7 @@ Der numerische Kern und die grundlegende Anwendungsarchitektur sind weitgehend i
 - **Statistische Auswertung:** Deskriptive Kennzahlen, Parameterschätzungen mittels Maximum Likelihood, AIC/BIC, KS-Statistik, CDF-RMSE und QQ-Plots.
 - **Performanceanalyse:** Laufzeitmessungen sowohl für die Gesamtanalyse als auch für einzelne Modellanpassungen.
 - **Bootstrap:** Parametrische und nichtparametrische Verfahren zur Untersuchung der Parameterunsicherheit und Berechnung von Konfidenzintervallen.
+- **Quantil- und Risikomaße:** Optional (`-risk`) Quantile, VaR und Expected Shortfall der oberen Tail sowie Überschreitungswahrscheinlichkeiten mit expliziter Endlichkeitsprüfung je Verteilung.
 
 Bei typischen Datensatzgrößen von 1.000 bis 10.000 Beobachtungen reicht die Parameterschätzung einzelner Verteilungen von Mikrosekunden (geschlossene Formen wie Exponential oder Normal) bis zu Hunderten von Millisekunden (L-BFGS-Fitter wie SkewNormal, GEV oder BurrXII); der Gesamtlauf über alle Kandidaten braucht bei n = 10.000 etwa 0,1–0,2 s (Apple M3). Die tatsächliche Laufzeit hängt deutlich von Datengröße, Dateneigenschaften (Verteilung, Skalierung, Träger), Modellauswahl und Optimierungsverfahren ab — die L-BFGS-Fitter (SkewNormal, GEV, BurrXII, GeneralizedGamma) dominieren die Gesamtlaufzeit.
 
@@ -217,6 +218,13 @@ Erweiterung der Bibliothek von der reinen Verteilungsanpassung hin zu einer quan
 Die Existenz und Endlichkeit von Risikomaßen hängt von den Eigenschaften der jeweiligen Verteilung ab. Insbesondere bei heavy-tailed distributions können Erwartungswerte und Expected Shortfall unendlich oder nicht definiert sein.
 
 Die verwendete Tail-Konvention und die Interpretation der Risikomaße müssen deshalb explizit dokumentiert werden.
+
+**Umsetzung (umgesetzt)**
+
+- `-risk` plus `-risk-quantiles`, `-risk-confidence`, `-risk-thresholds` und `-risk-model=best|all` in der CLI; Details in `cli.md`.
+- `pkg/distribution/risk.go`: `ComputeRisk` liefert Quantile, VaR/ES der oberen Tail (`VaR_α = Q(α)`, `ES_α = (1/(1−α))·∫_α^1 Q(u)du` via Tanh-Sinh-Quadratur mit Tail-Substitution) und Überschreitungswahrscheinlichkeiten `P(X > t) = 1 − F(t)`.
+- Explizite Endlichkeitsprüfung je Verteilung (`es_status`: `ok`/`infinite`/`unavailable`); `infinite` für mathematisch divergente Tails (z. B. Cauchy, Pareto Shape ≤ 1, GEV ξ ≥ 1), `unavailable` für numerisch nicht sicher bestimmbare Werte.
+- JSON-Vertrag: optionales Feld `models[].risk` (`quantiles`, `var_es`, `exceedances`), dokumentiert in `json.md` und `json.schema.json`.
 
 ### 2.6 UX-Verbesserungen – Reduktion visueller Komplexität
 

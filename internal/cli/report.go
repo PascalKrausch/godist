@@ -32,6 +32,8 @@ type FitRow struct {
 	Bootstrap *distribution.BootstrapResult `json:"bootstrap,omitempty"`
 	// CV enthält die Cross-Validation; nil, wenn keine Folds liefen.
 	CV *distribution.CVResult `json:"cv,omitempty"`
+	// Risk enthält die Quantil-, VaR/ES- und Überschreitungskennzahlen; nil, wenn -risk nicht gesetzt war.
+	Risk *distribution.RiskResult `json:"risk,omitempty"`
 }
 
 // JSONSchemaVersion ist die Version des JSON-Vertrags (docs/json.schema.json).
@@ -89,6 +91,7 @@ func BuildFitReport(results []distribution.FitResult, failures []distribution.Fi
 			DurationMs:  result.Metrics.Duration.Seconds() * 1000,
 			Bootstrap:   result.Bootstrap,
 			CV:          result.CV,
+			Risk:        result.Risk,
 		})
 	}
 
@@ -188,6 +191,7 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 
 	writeBootstrapSection(w, report.Models)
 	writeCVSection(w, report.Models)
+	writeRiskSection(w, report.Models)
 
 	if len(report.Failures) > 0 {
 		fmt.Fprintln(w)
@@ -253,6 +257,95 @@ func writeBootstrapSection(w io.Writer, models []FitRow) {
 	fmt.Fprintln(w)
 }
 
+// writeRiskSection gibt die Quantil-, VaR/ES- und Überschreitungskennzahlen aus,
+// für die -risk lief. VaR und Expected Shortfall beziehen sich auf die obere Tail
+// (VaR_α = Q(α), ES_α = bedingter Erwartungswert der schwersten (1−α)-Masse).
+// Quantile und Überschreitungswahrscheinlichkeiten werden nur für das beste Modell
+// ausgegeben, um die Tabelle bei vielen Kandidaten lesbar zu halten.
+func writeRiskSection(w io.Writer, models []FitRow) {
+	type entry struct {
+		model FitRow
+		risk  *distribution.RiskResult
+	}
+	var entries []entry
+	for _, m := range models {
+		if m.Risk != nil && len(m.Risk.TailRisk) > 0 {
+			entries = append(entries, entry{model: m, risk: m.Risk})
+		}
+	}
+	if len(entries) == 0 {
+		return
+	}
+
+	levels := entries[0].risk.TailRisk
+	headers := []string{"Model"}
+	for _, tr := range levels {
+		headers = append(headers, fmt.Sprintf("%.0f%% VaR", tr.Confidence*100), fmt.Sprintf("%.0f%% ES", tr.Confidence*100))
+	}
+	rows := make([][]string, 0, len(entries))
+	for _, e := range entries {
+		row := []string{e.model.Name}
+		for _, tr := range e.risk.TailRisk {
+			row = append(row, formatNullable(tr.VaR), formatES(tr))
+		}
+		rows = append(rows, row)
+	}
+
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Risk measures (upper tail, model-based)")
+	fmt.Fprintln(w, "-------------------------")
+	writeTable(w, headers, rows)
+
+	// Quantile und Überschreitungen nur für das AIC-beste Modell mit Risk-Daten.
+	best := entries[0]
+	for _, e := range entries {
+		if e.model.Name == models[0].Name {
+			best = e
+			break
+		}
+	}
+	if len(best.risk.Quantiles) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Quantiles (best fit)")
+		qRows := make([][]string, 0, len(best.risk.Quantiles))
+		for _, q := range best.risk.Quantiles {
+			qRows = append(qRows, []string{fmt.Sprintf("%.4g", q.P*100) + "%", formatNullable(q.Value)})
+		}
+		writeTable(w, []string{"Level", "Quantile"}, qRows)
+	}
+	if len(best.risk.Exceedances) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Exceedance probabilities P(X > t) (best fit)")
+		xRows := make([][]string, 0, len(best.risk.Exceedances))
+		for _, x := range best.risk.Exceedances {
+			xRows = append(xRows, []string{fmt.Sprintf("%.4g", x.Threshold), formatNullable(x.Probability)})
+		}
+		writeTable(w, []string{"Threshold", "Probability"}, xRows)
+	}
+	fmt.Fprintln(w)
+}
+
+// formatES formatiert den Expected Shortfall; bei unendlichem oder nicht
+// berechenbarem Wert erscheint der Status (∞ bzw. –).
+func formatES(tr distribution.TailRiskPoint) string {
+	switch tr.ESStatus {
+	case distribution.ESStatusInfinite:
+		return "∞"
+	case distribution.ESStatusOK:
+		return formatNullable(tr.ExpectedShortfall)
+	default:
+		return "–"
+	}
+}
+
+// formatNullable formatiert einen optionalen Wert; nil erscheint als Gedankenstrich.
+func formatNullable(v *float64) string {
+	if v == nil {
+		return "–"
+	}
+	return fmt.Sprintf("%.4g", *v)
+}
+
 // writeCVSection gibt die Cross-Validation der Modelle aus, für die Folds
 // liefen. Der mittlere prädiktive Log-Score ist ein Out-of-Sample-Kriterium
 // (höher ist besser) und ergänzt die AIC-Rangfolge, ersetzt sie aber nicht.
@@ -303,8 +396,8 @@ func percentLabel(level float64) string {
 }
 
 // WriteSummary schreibt das Ergebnis des Einzelmodells (bestes Modell) als Zusammenfassung.
-// bootstrap, cv, dip und silverman dürfen nil sein, wenn die jeweiligen Tests nicht liefen.
-func WriteSummary(w io.Writer, dist distribution.ContinuousDistribution, metrics distribution.FitMetrics, column string, descriptive stats.Summary, discarded int, bootstrap *distribution.BootstrapResult, cv *distribution.CVResult, dip *DipReport, silverman *SilvermanReport) {
+// bootstrap, cv, risk, dip und silverman dürfen nil sein, wenn die jeweiligen Tests nicht liefen.
+func WriteSummary(w io.Writer, dist distribution.ContinuousDistribution, metrics distribution.FitMetrics, column string, descriptive stats.Summary, discarded int, bootstrap *distribution.BootstrapResult, cv *distribution.CVResult, risk *distribution.RiskResult, dip *DipReport, silverman *SilvermanReport) {
 	fmt.Fprintln(w, "=== GODIST FITTER ERGEBNIS ===")
 	if column != "" {
 		fmt.Fprintf(w, "Spalte:         %s\n", column)
@@ -325,6 +418,9 @@ func WriteSummary(w io.Writer, dist distribution.ContinuousDistribution, metrics
 	}
 	if cv != nil {
 		writeCVBlock(w, cv)
+	}
+	if risk != nil {
+		writeRiskBlock(w, risk)
 	}
 	fmt.Fprintln(w)
 	writeDescriptive(w, descriptive)
@@ -348,6 +444,30 @@ func writeCVBlock(w io.Writer, c *distribution.CVResult) {
 	}
 	if c.DurationMs > 0 {
 		fmt.Fprintf(w, "  runtime:     %s\n", formatRuntime(c.DurationMs))
+	}
+}
+
+// writeRiskBlock gibt die Quantil-, VaR/ES- und Überschreitungskennzahlen eines
+// einzelnen Modells aus. VaR und ES beziehen sich auf die obere Tail
+// (VaR_α = Q(α)); „∞" markiert ein divergentes Expected Shortfall.
+func writeRiskBlock(w io.Writer, risk *distribution.RiskResult) {
+	if len(risk.TailRisk) == 0 && len(risk.Quantiles) == 0 && len(risk.Exceedances) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "Risikokennzahlen (obere Tail, modellbasiert)")
+	for _, tr := range risk.TailRisk {
+		fmt.Fprintf(w, "  %.0f%%: VaR = %s, ES = %s\n",
+			tr.Confidence*100, formatNullable(tr.VaR), formatES(tr))
+	}
+	if len(risk.Quantiles) > 0 {
+		parts := make([]string, 0, len(risk.Quantiles))
+		for _, q := range risk.Quantiles {
+			parts = append(parts, fmt.Sprintf("%.4g→%s", q.P*100, formatNullable(q.Value)))
+		}
+		fmt.Fprintf(w, "  Quantile:    %s\n", strings.Join(parts, ", "))
+	}
+	for _, x := range risk.Exceedances {
+		fmt.Fprintf(w, "  P(X > %s) = %s\n", formatStat(x.Threshold), formatNullable(x.Probability))
 	}
 }
 

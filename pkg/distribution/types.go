@@ -32,6 +32,9 @@ type FitResult struct {
 	Bootstrap *BootstrapResult
 	// CV enthält die Cross-Validation, falls für dieses Modell Folds liefen.
 	CV *CVResult
+	// Risk enthält die Quantil-, VaR/ES- und Überschreitungskennzahlen,
+	// falls -risk gesetzt war.
+	Risk *RiskResult
 }
 
 // FitMetrics enthält verschiedene Metriken zur Bewertung der Güte eines Fits.

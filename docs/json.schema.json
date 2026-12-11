@@ -135,7 +135,57 @@
         "cv": {
           "$ref": "#/$defs/cvResult",
           "description": "Cross-Validation; nur vorhanden, wenn -cv > 0 für dieses Modell lief."
+        },
+        "risk": {
+          "$ref": "#/$defs/riskResult",
+          "description": "Quantil-, VaR/ES- und Ueberschreitungskennzahlen der oberen Tail; nur vorhanden, wenn -risk gesetzt war."
         }
+      }
+    },
+    "riskResult": {
+      "type": "object",
+      "properties": {
+        "quantiles": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/quantilePoint" },
+          "description": "Modellquantile zu den in -risk-quantiles konfigurierten Niveaus."
+        },
+        "var_es": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/tailRiskPoint" },
+          "description": "VaR und Expected Shortfall der oberen Tail zu den in -risk-confidence konfigurierten Niveaus."
+        },
+        "exceedances": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/exceedancePoint" },
+          "description": "Ueberschreitungswahrscheinlichkeiten P(X > t) zu den in -risk-thresholds konfigurierten Schwellen."
+        }
+      }
+    },
+    "quantilePoint": {
+      "type": "object",
+      "required": ["p", "value"],
+      "properties": {
+        "p": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "value": { "$ref": "#/$defs/nullableNumber", "description": "p-Quantil der angepassten Verteilung; null, wenn nicht endlich." }
+      }
+    },
+    "tailRiskPoint": {
+      "type": "object",
+      "required": ["confidence", "var", "expected_shortfall", "es_status"],
+      "properties": {
+        "confidence": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "var": { "$ref": "#/$defs/nullableNumber", "description": "Value at Risk der oberen Tail: VaR_alpha = Q(alpha)." },
+        "expected_shortfall": { "$ref": "#/$defs/nullableNumber", "description": "Expected Shortfall ES_alpha = (1/(1-alpha)) * Integral_alpha^1 Q(u) du; null, wenn es_status nicht ok ist." },
+        "es_status": { "enum": ["ok", "infinite", "unavailable"], "description": "ok: endlich berechnet; infinite: erstes Tail-Moment existiert nicht (z. B. Cauchy, Pareto shape <= 1); unavailable: nicht berechenbar." }
+      }
+    },
+    "exceedancePoint": {
+      "type": "object",
+      "required": ["threshold", "probability"],
+      "properties": {
+        "threshold": { "type": "number" },
+        "probability": { "$ref": "#/$defs/nullableNumber", "description": "P(X > threshold) = 1 - F(threshold) unter dem Modell." }
       }
     },
     "bootstrapResult": {

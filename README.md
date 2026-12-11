@@ -91,6 +91,8 @@ Optional (`-bootstrap=B`) werden pro Modell `B` Bootstrap-Wiederholungen ausgef�
 
 Optional (`-dip`) wird zusätzlich Hartigans Dip-Test auf die Eingabestichprobe ausgeführt: Er prüft die Nullhypothese Unimodalität der Daten (nicht des Modells) und liefert Dip-Statistik und Monte-Carlo-p-Wert. Simulationszahl und Seed sind über `-dip-simulations` und `-dip-seed` konfigurierbar; in der JSON-Ausgabe erscheint das optionale Feld `dip_test`. Details stehen in [docs/CLI.md](docs/CLI.md#dip-test-unimodalität).
 
+Optional (`-risk`) werden anwendungsorientierte Kennzahlen aus den angepassten Verteilungs- und Quantilfunktionen berechnet: Quantile (`-risk-quantiles`), Value at Risk und Expected Shortfall der oberen Tail (`-risk-confidence`) sowie Überschreitungswahrscheinlichkeiten `P(X > t)` (`-risk-thresholds`). VaR/ES beschreiben das Risiko hoher Werte (`VaR_α = Q(α)`, `ES_α = (1/(1−α))·∫_α^1 Q(u)du`); bei Verteilungen ohne endliches erstes Tail-Moment (z. B. Cauchy, Pareto mit Shape ≤ 1) wird ES als `es_status: "infinite"` bzw. `unavailable` markiert statt als falscher Wert ausgegeben. Der Umfang (`-risk-model=best|all`) ist konfigurierbar; in der JSON-Ausgabe erscheint das optionale Feld `models[].risk`. Details und Konventionen stehen in [docs/CLI.md](docs/CLI.md#quantil--und-risikomaße--risk).
+
 ## Tests
 
 Die Testsuite besteht derzeit aus 40 Testdateien und über 200 Einzeltests (`go test ./...`).

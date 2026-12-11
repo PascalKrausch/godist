@@ -12,6 +12,8 @@ import (
 	"github.com/PascalKrausch/godist/pkg/distribution"
 )
 
+func ptr(v float64) *float64 { return &v }
+
 func TestGetDistributionNameZeroInflated(t *testing.T) {
 	dist := distribution.ZeroInflated{
 		Base:  distribution.Gamma{Alpha: 2, Beta: 1},
@@ -43,7 +45,7 @@ func TestWriteTextReportWarnsForGEV(t *testing.T) {
 	}
 
 	buf.Reset()
-	WriteSummary(&buf, gev, distribution.FitMetrics{AIC: 10, BIC: 11}, "", stats.Summary{N: 10}, 0, nil, nil, nil, nil)
+	WriteSummary(&buf, gev, distribution.FitMetrics{AIC: 10, BIC: 11}, "", stats.Summary{N: 10}, 0, nil, nil, nil, nil, nil)
 	if !strings.Contains(buf.String(), "Extremwertverteilung") {
 		t.Error("Zusammenfassung enthält keinen GEV-Hinweis")
 	}
@@ -174,7 +176,7 @@ func TestWriteSummaryWithOptionalSections(t *testing.T) {
 		"col",
 		stats.Summary{N: 7},
 		2,
-		boot, nil, dip, silverman,
+		boot, nil, nil, dip, silverman,
 	)
 	out := buf.String()
 
@@ -188,6 +190,87 @@ func TestWriteSummaryWithOptionalSections(t *testing.T) {
 		"Dip test (Hartigan)",
 		"Silverman critical-bandwidth test",
 	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Zusammenfassung enthält %q nicht:\n%s", want, out)
+		}
+	}
+}
+
+func TestWriteTextReportRiskSection(t *testing.T) {
+	risk := &distribution.RiskResult{
+		Quantiles: []distribution.QuantilePoint{
+			{P: 0.5, Value: ptr(2.0)},
+			{P: 0.99, Value: ptr(4.5)},
+		},
+		TailRisk: []distribution.TailRiskPoint{
+			{Confidence: 0.95, VaR: ptr(3.5), ExpectedShortfall: ptr(4.2), ESStatus: distribution.ESStatusOK},
+			{Confidence: 0.99, VaR: ptr(4.5), ExpectedShortfall: nil, ESStatus: distribution.ESStatusInfinite},
+		},
+		Exceedances: []distribution.ExceedancePoint{
+			{Threshold: 5, Probability: ptr(0.012)},
+		},
+	}
+	report := BuildFitReport(
+		[]distribution.FitResult{
+			{
+				Name:    "Weibull",
+				Dist:    distribution.Weibull{Shape: 2, Scale: 3},
+				Metrics: distribution.FitMetrics{AIC: 10, BIC: 11},
+				Risk:    risk,
+			},
+			{
+				Name:    "Gamma",
+				Dist:    distribution.Gamma{Alpha: 2, Beta: 1},
+				Metrics: distribution.FitMetrics{AIC: 12, BIC: 13},
+				Risk:    risk,
+			},
+		},
+		nil, "test.txt", "", stats.Summary{N: 10}, 0,
+	)
+
+	var buf bytes.Buffer
+	if err := WriteTextReport(&buf, report); err != nil {
+		t.Fatalf("WriteTextReport: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"Risk measures (upper tail, model-based)",
+		"95% VaR",
+		"99% ES",
+		"∞",
+		"Quantiles (best fit)",
+		"Exceedance probabilities P(X > t) (best fit)",
+		"0.012",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Textbericht enthält %q nicht:\n%s", want, out)
+		}
+	}
+	// Quantile/Exceedance nur für das beste (AIC-kleinste) Modell — eine Tabelle.
+	if n := strings.Count(out, "Quantiles (best fit)"); n != 1 {
+		t.Errorf("Quantiles-Sektion %d-mal, want 1", n)
+	}
+}
+
+func TestWriteSummaryWithRisk(t *testing.T) {
+	risk := &distribution.RiskResult{
+		TailRisk: []distribution.TailRiskPoint{
+			{Confidence: 0.95, VaR: ptr(3.5), ExpectedShortfall: ptr(4.2), ESStatus: distribution.ESStatusOK},
+		},
+	}
+
+	var buf bytes.Buffer
+	WriteSummary(
+		&buf,
+		distribution.Normal{Mu: 0, Sigma: 1},
+		distribution.FitMetrics{AIC: 10, BIC: 11, KSStatistic: 0.05, RMSE: 0.1},
+		"col",
+		stats.Summary{N: 7},
+		0,
+		nil, nil, risk, nil, nil,
+	)
+	out := buf.String()
+	for _, want := range []string{"Risikokennzahlen (obere Tail", "95%: VaR =", "ES ="} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Zusammenfassung enthält %q nicht:\n%s", want, out)
 		}

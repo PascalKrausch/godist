@@ -66,6 +66,11 @@ Verworfene Eingaben (leere Zellen, Text, `NaN`, `±Inf`, `null`) werden nicht st
 | `-cv-folds` | Ganzzahl ≥ 2 | Folds pro Wiederholung. Standard: `5`. Erfordert `-cv`. |
 | `-cv-seed` | Ganzzahl ≥ 0 | Fester Seed für reproduzierbare Läufe. `0` = zufällig; der wirksame Seed steht dann auf stderr. Erfordert `-cv`. |
 | `-cv-model` | `best`, `all` oder Zahl ≥ 1 | Für welche Modelle CV läuft: nur das AIC-beste (`best`, Standard), alle erfolgreichen Fits (`all`) oder die Top-N nach AIC. Erfordert `-cv`. |
+| `-risk` | – | Quantil-, VaR/ES- (obere Tail) und Überschreitungskennzahlen für die angepassten Verteilungen berechnen. Siehe unten. |
+| `-risk-quantiles` | Liste, kommasepariert | Quantilniveaus p in (0, 1). Standard: `0.01,0.05,0.25,0.5,0.75,0.9,0.95,0.99,0.999`. Erfordert `-risk`. |
+| `-risk-confidence` | Liste, kommasepariert | Konfidenzniveaus α in (0, 1) für VaR und Expected Shortfall. Standard: `0.95,0.99`. Erfordert `-risk`. |
+| `-risk-thresholds` | Liste, kommasepariert | Schwellenwerte t für `P(X > t)`. Standard: leer (kein Block). Erfordert `-risk`. |
+| `-risk-model` | `best` oder `all` | Für welche Modelle Risiko-Kennzahlen laufen: nur das AIC-beste (`best`) oder alle erfolgreichen Fits (`all`, Standard). Erfordert `-risk`. |
 
 Im Hilfetext (`distfit -h`) stehen dieselben Flags mit Kurzbeschreibung.
 
@@ -226,6 +231,26 @@ Alle Modelle werden bei gleichem `-cv-seed` und gleichen Daten anhand identische
 **Kosten:** Jeder Fold ist ein vollständiger Fit. Die Gesamtkosten skalieren mit `R × folds × #Modelle`; `-cv-model=best` oder eine kleine Zahl begrenzen den Aufwand, analog zu `-bootstrap-model`. Die Unterflags ohne `-cv` sind ein Aufruffehler (Exit `2`).
 
 **Grenzen des Trägers:** Liegt eine Holdout-Beobachtung außerhalb des Trägers des Modells (z. B. Daten mit per ML geschätzten `min`/`max` der Beta-Verteilung), schlägt die Dichte mit `-Inf` fehl. Solche Folds werden als `out_of_support` gezählt und gehen nicht in den Score ein — sie werden nicht numerisch kaschiert, die Zählung ist im Bericht sichtbar. Folds, deren Fit auf den Trainingsdaten scheitert, zählen als `failed`. `scored + failed + out_of_support = requested`.
+
+## Quantil- und Risikomaße (`-risk`)
+
+Mit `-risk` werden zusätzlich anwendungsorientierte Kennzahlen aus den angepassten Verteilungs- und Quantilfunktionen berechnet:
+
+```bash
+distfit fit werte.txt -risk                                        # Defaults: Quantile + 95%/99% VaR/ES
+distfit fit werte.txt -risk -risk-confidence=0.99,0.999           # nur andere Konfidenzen
+distfit fit werte.txt -all -risk -risk-thresholds=5,10 -risk-model=all
+```
+
+**Konventionen:**
+
+- VaR und Expected Shortfall beziehen sich auf die **obere Tail**: `VaR_α = Q(α)` und `ES_α = (1/(1−α)) · ∫_α^1 Q(u) du` (erwarteter Wert der schwersten `(1−α)`-Masse). Für die untere Tail müssen die Daten vorher transformiert werden (z. B. negiert).
+- Überschreitungswahrscheinlichkeiten sind `P(X > t) = 1 − F(t)` mit rechtsstetiger CDF. Bei Zero-Inflated-Modellen gilt damit `P(X > 0) = 1 − p_zero`.
+- `ES = ∞` (`es_status: "infinite"` im JSON): Das erste Moment der rechten Tail existiert nicht — z. B. Cauchy, Student-t mit ν ≤ 1, Pareto mit Shape ≤ 1, LogLogistic mit Shape ≤ 1, BurrXII mit ShapeC·ShapeK ≤ 1, GEV mit ξ ≥ 1, GeneralizedGamma mit Shape + 1/Power ≤ 0. VaR bleibt in diesem Fall berechenbar.
+- `es_status: "unavailable"`: Der Wert ist mathematisch endlich, aber numerisch nicht sicher bestimmbar — z. B. bei extrem schweren Tails nahe der Divergenzschwelle oder ungültigen Parametern.
+- ES wird numerisch als Integral der Quantilfunktion berechnet (Tanh-Sinh-Quadratur mit Tail-Substitution); die Genauigkeit liegt bei etwa 1e-6 relativ, bei catastrophically schweren Tails kann `unavailable` die ehrliche Antwort sein.
+
+Die Flags ohne `-risk` sind ein Aufruffehler (Exit `2`); die Niveau-Listen werden sortiert und dedupliziert. Im Textbericht erscheint eine VaR/ES-Tabelle pro Modell sowie Quantile und Überschreitungen für das AIC-beste Modell; im Einzelmodus ein kompakter Block. `-format=plot` zeigt die Kennzahlen nicht an; sie stehen in Text- und JSON-Ausgabe (`models[].risk`).
 
 ## Ausgabeformate
 

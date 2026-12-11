@@ -27,7 +27,13 @@ func (z ZeroInflated) Quantile(p float64) float64 {
 	if p <= z.PZero {
 		return 0
 	}
-	return z.Base.Quantile((p - z.PZero) / (1 - z.PZero))
+	// Durch Rundung kann (p − PZero)/(1 − PZero) für p < 1 exakt 1 ergeben;
+	// dann liegt das Quantil eine ULP unter dem Trägerrand der Basis.
+	bp := (p - z.PZero) / (1 - z.PZero)
+	if p < 1 && bp >= 1 {
+		bp = math.Nextafter(1, 0)
+	}
+	return z.Base.Quantile(bp)
 }
 
 func (z ZeroInflated) Params() []float64 {
