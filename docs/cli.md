@@ -27,7 +27,7 @@ distfit list distributions [-format=text|json]
 |--------|--------|
 | `.txt` | Ein Zahlenwert pro Zeile |
 | `.json` | Array von Zahlen (z. B. `[1.5, 2.5, 3.5]`). Ein JSON-Objekt wird akzeptiert, wenn es ein numerisches Array auf oberster Ebene enthält; gibt es mehrere, wird das Array mit dem alphabetisch ersten Schlüssel verwendet. Array von Objekten wird ebenfalls unterstützt (z. B. `[{"value": 1.5}, {"value": 2.5}]`); dabei kann mit `-column` das Feld angegeben werden, aus dem die Werte extrahiert werden sollen. Ohne `-column` wird das einzige numerische Feld automatisch gewählt. |
-| `.csv` | Trennzeichen Semikolon. Die erste Zeile gilt als Header, wenn sie keine Zahlen enthält. |
+| `.csv` | Trennzeichen wird automatisch erkannt (`;`, `,`, Tabulator, `|`); mit `-delimiter` überschreibbar. Die erste Zeile gilt als Header, wenn sie keine Zahlen enthält. |
 
 Bei CSV-Dateien mit mehreren numerischen Spalten muss mit `-column` eine Spalte gewählt werden, sonst bricht die CLI mit Exit `1` ab:
 
@@ -37,13 +37,22 @@ Fehler beim Einlesen von mehrdeutig.csv: mehrere numerische Spalten gefunden (wi
 
 Verworfene Eingaben (leere Zellen, Text, `NaN`, `±Inf`, `null`) werden nicht stillschweigend übernommen. Die CLI zeigt sie als Warnung auf stderr mit Zeilennummer, die Zusammenfassung nennt die Anzahl (`Datenpunkte` bzw. `Observations`, im JSON das Feld `discarded`).
 
+### Trennzeichen und Dezimalzeichen
+
+Bei `-delimiter=auto` (Standard) wird das CSV-Trennzeichen aus den ersten Zeilen erkannt: Ein Kandidat (`;`, `,`, Tabulator, `|`) gewinnt, wenn die Feldanzahl über die Zeilen konsistent ist und die Kopfzeile genauso viele Felder hat wie die Daten. Das funktioniert auch für einfachere Dateien ohne Header. Mehrdeilige Fälle — z. B. eine einspaltige CSV mit Komma-Dezimalzahlen (`1,5`), die wie zwei Spalten aussieht — lassen sich mit `-delimiter` auflösen.
+
+`-decimal=auto` (Standard) erkennt das Dezimaltrennzeichen aus den Zellen: Werte mit beiden Zeichen (`1.234,56` bzw. `1,234.56`) stimmen für das rechte Trennzeichen, Werte mit einem einzelnen Separator und ein bis zwei Nachkommastellen für dieses Zeichen. Bei Gleichstand oder ohne Hinweise gewinnt `.`. Enthält `,` das Feldtrennzeichen, kann es in unquotierten Zellen nicht zugleich Dezimalzeichen sein; `auto` landet dann bei `.`.
+
+Tausendertrennzeichen werden mitgelesen, wenn die Zelle auch das Dezimalzeichen enthält: `1.234,56` wird bei erkannten/gesetzten `-decimal=,` zu `1234,56`, `1,234.56` bei `-decimal=.` zu `1234.56`. Zellen ohne Dezimalzeichen bleiben unverändert — `1.5` wird also auch bei `-decimal=,` als 1.5 gelesen. Der Preis der Toleranz: `1.234` ohne Komma wird als 1.234 interpretiert, nicht als 1234; für Tausender-Ganzzahlen ohne Dezimalstellen gibt es keine automatische Erkennung.
+
 ## Flags
 
 | Flag | Wert | Bedeutung |
 |------|------|-----------|
 | `-file` | Pfad | Eingabedatei (`.txt`, `.json`, `.csv`). Bei `fit` alternativ als Positionsargument. |
 | `-column` | Name oder 0-basierter Index | CSV/JSON. Ohne Angabe muss genau eine numerische Spalte/Feld vorhanden sein. Bei anderen Formaten Exit `2`. |
-| `-decimal` | `.` oder `,` | Dezimaltrennzeichen in CSV-Dateien. Standard: `.` |
+| `-delimiter` | `auto`, `;`, `,`, `tab`, `\|` | CSV-Feldtrennzeichen. `auto` (Standard) erkennt es aus den Daten; siehe Hinweis unten. Bei anderen Formaten Exit `2`. |
+| `-decimal` | `auto`, `.` oder `,` | Dezimaltrennzeichen in CSV- und TXT-Dateien. `auto` (Standard) erkennt es aus den Daten; siehe Hinweis unten. |
 | `-all` | – | Alle ausgewählten Kandidaten vergleichen und als Tabelle ausgeben, inklusive fehlgeschlagener Fits. |
 | `-format` | `text`, `json`, `plot` | Ausgabeformat. Ohne `-all` erscheint nur das AIC-beste Modell. Standard: `text` |
 | `-distribution` | Verteilungsname | Genau eine Verteilung fitten. Groß-/Kleinschreibung egal. Schließt `-include` und `-exclude` aus. |

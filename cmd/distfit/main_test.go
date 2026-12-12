@@ -41,6 +41,8 @@ func TestRunExitCodes(t *testing.T) {
 		{"positional argument", []string{"-file=" + txt, "extra"}, 2},
 		{"invalid format", []string{"-file=" + txt, "-format=xml"}, 2},
 		{"invalid decimal", []string{"-file=" + txt, "-decimal=;"}, 2},
+		{"invalid delimiter", []string{"-file=" + wineCSV, "-delimiter=x"}, 2},
+		{"delimiter on txt", []string{"-file=" + txt, "-delimiter=;"}, 2},
 		{"json without all", []string{"-file=" + txt, "-format=json"}, 0},
 		{"column on txt", []string{"-file=" + txt, "-column=a"}, 2},
 		{"unsupported extension", []string{"-file=d.xlsx"}, 2},

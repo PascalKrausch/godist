@@ -59,6 +59,119 @@ func TestReadDatasetCSVSingleNumericColumnIsAutoSelected(t *testing.T) {
 	}
 }
 
+func TestReadDatasetCSVCommaDelimiterAutoDetected(t *testing.T) {
+	path := writeTempFile(t, "d.csv", "name,value\na,1.5\nb,2.5\n")
+	ds, err := ReadDataset(path, ReadOptions{Column: "value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ds.Column != "value" {
+		t.Errorf("Column = %q, want value", ds.Column)
+	}
+	if want := []float64{1.5, 2.5}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+}
+
+func TestReadDatasetCSVTabDelimiterAutoDetected(t *testing.T) {
+	path := writeTempFile(t, "d.csv", "name\tvalue\na\t1.5\nb\t2.5\n")
+	ds, err := ReadDataset(path, ReadOptions{Column: "value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1.5, 2.5}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+}
+
+func TestReadDatasetCSVDecimalCommaAutoDetected(t *testing.T) {
+	path := writeTempFile(t, "d.csv", "name;value\na;1,5\nb;2,25\n")
+	ds, err := ReadDataset(path, ReadOptions{Column: "value"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1.5, 2.25}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+}
+
+func TestReadDatasetCSVExplicitDelimiterOverridesSniffing(t *testing.T) {
+	// Ohne -delimiter würde das Komma als Trennzeichen gelesen und die
+	// einspaltige Datei in zwei Spalten zerlegt.
+	path := writeTempFile(t, "d.csv", "1,5\n2,25\n")
+	ds, err := ReadDataset(path, ReadOptions{Delimiter: ";", Decimal: ","})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1.5, 2.25}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+}
+
+func TestReadDatasetCSVInvalidDelimiterSpec(t *testing.T) {
+	path := writeTempFile(t, "d.csv", "a;b\n1;2\n")
+	if _, err := ReadDataset(path, ReadOptions{Delimiter: "x"}); err == nil {
+		t.Fatal("expected error for unknown delimiter")
+	}
+}
+
+func TestReadDatasetDelimiterOnlyForCSV(t *testing.T) {
+	path := writeTempFile(t, "d.txt", "1\n2\n")
+	if _, err := ReadDataset(path, ReadOptions{Delimiter: ";"}); err == nil {
+		t.Fatal("expected error for -delimiter on txt file")
+	}
+}
+
+func TestReadDatasetCSVGermanThousandsWithDecimalComma(t *testing.T) {
+	path := writeTempFile(t, "d.csv", "wert\n1.234,56\n2.000,50\n")
+	ds, err := ReadDataset(path, ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1234.56, 2000.5}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+}
+
+func TestReadDatasetCSVEnglishThousandsWithDecimalPoint(t *testing.T) {
+	// Komma ist hier Teil der Zahlen (Tausender), nicht Trennzeichen; die
+	// Inkonsistenz lässt das Sniffing auf ";" (eine Spalte) zurückfallen.
+	path := writeTempFile(t, "d.csv", "value\n1,234.56\n2,000.50\n")
+	ds, err := ReadDataset(path, ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1234.56, 2000.5}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+}
+
+func TestReadDatasetTXTDecimalCommaAutoDetected(t *testing.T) {
+	path := writeTempFile(t, "d.txt", "1,5\n2,25\n")
+	ds, err := ReadDataset(path, ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1.5, 2.25}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+}
+
+func TestReadDatasetCSVMixedDecimalKeepsDotDefault(t *testing.T) {
+	// Gleichstand der Hinweise: "." gewinnt, "1,5" wird verworfen.
+	path := writeTempFile(t, "d.csv", "a;b\n1.5;x\n1,5;y\n")
+	ds, err := ReadDataset(path, ReadOptions{Column: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1.5}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+	if len(ds.Discarded) != 1 {
+		t.Fatalf("Discarded = %+v, want 1 entry", ds.Discarded)
+	}
+}
+
 func TestReadDatasetCSVMultipleNumericColumnsRequireColumn(t *testing.T) {
 	path := writeTempFile(t, "d.csv", "a;b\n1;2\n3;4\n")
 	_, err := ReadDataset(path, ReadOptions{})

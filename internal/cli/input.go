@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -20,7 +21,11 @@ type ReadOptions struct {
 	// Column ist ein Spaltenname oder ein 0-basierter Index (nur CSV).
 	// Ist Column leer, wird die einzige numerische Spalte verwendet; gibt es mehrere, schlägt das Einlesen fehl.
 	Column string
-	// Decimal ist das Dezimaltrennzeichen: "." (Standard) oder ",".
+	// Delimiter ist das CSV-Feldtrennzeichen: "" oder "auto" erkennt es aus den
+	// Daten (Standard); explizit: ";", ",", "tab" oder "|".
+	Delimiter string
+	// Decimal ist das Dezimaltrennzeichen: "" oder "auto" erkennt es aus den
+	// Daten (Standard); explizit: "." oder ",".
 	Decimal string
 }
 
@@ -42,12 +47,15 @@ type Dataset struct {
 // zusammen mit allen verworfenen Eingaben.
 func ReadDataset(path string, opts ReadOptions) (Dataset, error) {
 	if opts.Decimal == "" {
-		opts.Decimal = "."
+		opts.Decimal = "auto"
 	}
 
 	ext := strings.ToLower(filepath.Ext(path))
 	if opts.Column != "" && ext != ".csv" && ext != ".json" {
 		return Dataset{}, fmt.Errorf("-column wird nur für CSV- und JSON-Dateien unterstützt")
+	}
+	if opts.Delimiter != "" && opts.Delimiter != "auto" && ext != ".csv" {
+		return Dataset{}, fmt.Errorf("-delimiter wird nur für CSV-Dateien unterstützt")
 	}
 
 	var ds Dataset
@@ -101,7 +109,11 @@ func readTXT(path, decimal string) (Dataset, error) {
 	}
 	defer file.Close()
 
-	var ds Dataset
+	type textLine struct {
+		line int
+		text string
+	}
+	var lines []textLine
 	scanner := bufio.NewScanner(file)
 	line := 0
 	for scanner.Scan() {
@@ -110,15 +122,28 @@ func readTXT(path, decimal string) (Dataset, error) {
 		if text == "" {
 			continue
 		}
-		location := fmt.Sprintf("Zeile %d", line)
-		if v, reason := parseCell(text, decimal); reason != "" {
-			ds.discard(location, text, reason)
-		} else {
-			ds.Values = append(ds.Values, v)
-		}
+		lines = append(lines, textLine{line: line, text: text})
 	}
 	if err := scanner.Err(); err != nil {
 		return Dataset{}, err
+	}
+
+	if decimal == "auto" {
+		cells := make([]string, len(lines))
+		for i, l := range lines {
+			cells[i] = l.text
+		}
+		decimal = inferDecimal(cells)
+	}
+
+	var ds Dataset
+	for _, l := range lines {
+		location := fmt.Sprintf("Zeile %d", l.line)
+		if v, reason := parseCell(l.text, decimal); reason != "" {
+			ds.discard(location, l.text, reason)
+		} else {
+			ds.Values = append(ds.Values, v)
+		}
 	}
 	return ds, nil
 }
@@ -321,14 +346,18 @@ func isNumericValue(v any) bool {
 }
 
 func readCSV(path string, opts ReadOptions) (Dataset, error) {
-	file, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return Dataset{}, err
 	}
-	defer file.Close()
 
-	reader := csv.NewReader(file)
-	reader.Comma = ';'
+	delim, err := resolveDelimiter(opts.Delimiter, data)
+	if err != nil {
+		return Dataset{}, err
+	}
+
+	reader := csv.NewReader(bytes.NewReader(data))
+	reader.Comma = delim
 	reader.TrimLeadingSpace = true
 	reader.FieldsPerRecord = -1
 	records, err := reader.ReadAll()
@@ -341,6 +370,10 @@ func readCSV(path string, opts ReadOptions) (Dataset, error) {
 
 	// Ein UTF-8-BOM (z. B. aus Excel) würde den ersten Spaltennamen verfälschen.
 	records[0][0] = strings.TrimPrefix(records[0][0], "\ufeff")
+
+	if opts.Decimal == "auto" {
+		opts.Decimal = inferDecimal(allCells(records))
+	}
 
 	hasHeader := !rowHasNumber(records[0], opts.Decimal)
 	start := 0
@@ -465,7 +498,10 @@ func parseCell(raw, decimal string) (value float64, reason string) {
 		return 0, "leer"
 	}
 	if decimal == "," {
+		s = stripThousandsSeparator(s, '.', ',')
 		s = strings.ReplaceAll(s, ",", ".")
+	} else if decimal == "." {
+		s = stripThousandsSeparator(s, ',', '.')
 	}
 
 	v, err := strconv.ParseFloat(s, 64)
@@ -478,4 +514,234 @@ func parseCell(raw, decimal string) (value float64, reason string) {
 		return 0, "NaN oder Unendlich"
 	}
 	return v, ""
+}
+
+// csvDelimiters sind die Kandidaten für Trennzeichen und Decimal-Werte,
+// die resolveDelimiter akzeptiert.
+var csvDelimiters = []struct {
+	spec string
+	r    rune
+}{
+	{";", ';'},
+	{",", ','},
+	{"tab", '\t'},
+	{"|", '|'},
+}
+
+// ValidDelimiterSpec meldet, ob spec ein erlaubter Wert für -delimiter ist
+// ("", "auto" oder einer der csvDelimiters, außerdem ein literales Tab).
+func ValidDelimiterSpec(spec string) bool {
+	if spec == "" || spec == "auto" || spec == "\t" {
+		return true
+	}
+	for _, d := range csvDelimiters {
+		if spec == d.spec {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveDelimiter bestimmt das Feldtrennzeichen: bei "" oder "auto" wird es
+// aus den Daten erkannt, sonst muss spec einer der csvDelimiters entsprechen.
+func resolveDelimiter(spec string, data []byte) (rune, error) {
+	if spec == "" || spec == "auto" {
+		return sniffDelimiter(data), nil
+	}
+	for _, d := range csvDelimiters {
+		if spec == d.spec || spec == string(d.r) {
+			return d.r, nil
+		}
+	}
+	return 0, fmt.Errorf("ungültiges Trennzeichen %q (erlaubt: auto, ;, ,, tab, |)", spec)
+}
+
+// sniffMaxRecords begrenzt die Stichprobe für die Trennzeichen-Erkennung.
+const sniffMaxRecords = 200
+
+// sniffDelimiter erkennt das Feldtrennzeichen, indem die ersten Zeilen
+// versuchsweise mit jedem Kandidaten zerlegt werden. Der Score ist das
+// Produkt aus der Anzahl der Zeilen mit der häufigsten Feldanzahl und dieser
+// Feldanzahl; ein Kandidat, dessen erstes Record (meist die Kopfzeile) dieselbe
+// Feldanzahl hat, bekommt den doppelten Score, weil echte CSVs dort gleich
+// viele Spalten haben. Bei Gleichstand entscheidet die Reihenfolge der
+// Kandidaten.
+func sniffDelimiter(data []byte) rune {
+	best := rune(';')
+	bestScore := -1
+	for _, d := range csvDelimiters {
+		matches, fields, firstMatch, ok := countFieldConsistency(data, d.r)
+		if !ok {
+			continue
+		}
+		score := matches * fields
+		if firstMatch {
+			score *= 2
+		}
+		if score > bestScore {
+			best, bestScore = d.r, score
+		}
+	}
+	return best
+}
+
+// countFieldConsistency zerlegt eine Stichprobe von data mit delim und liefert
+// die Anzahl der Zeilen mit der häufigsten Feldanzahl, diese Feldanzahl und ob
+// das erste Record dieselbe Feldanzahl hat. ok ist false, wenn der Kandidat die
+// Datei nicht fehlerfrei parsen kann oder keine Records liefert.
+func countFieldConsistency(data []byte, delim rune) (matches, fields int, firstMatch, ok bool) {
+	reader := csv.NewReader(bytes.NewReader(data))
+	reader.Comma = delim
+	reader.FieldsPerRecord = -1
+	counts := make(map[int]int)
+	total := 0
+	var firstFields int
+	for i := 0; i < sniffMaxRecords; i++ {
+		rec, err := reader.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return 0, 0, false, false
+		}
+		if total == 0 {
+			firstFields = len(rec)
+		}
+		counts[len(rec)]++
+		total++
+	}
+	if total == 0 {
+		return 0, 0, false, false
+	}
+	for n, c := range counts {
+		if c > matches {
+			matches, fields = c, n
+		}
+	}
+	return matches, fields, firstFields == fields, true
+}
+
+// inferDecimal erkennt das Dezimaltrennzeichen aus den Zellen. Zellen mit
+// beiden Zeichen ("1.234,56" bzw. "1,234.56") stimmen für das rechte
+// Trennzeichen; Zellen mit genau einem Separator und ein bis zwei
+// Nachkommastellen stimmen für dieses Zeichen. Bei Gleichstand oder ohne
+// Hinweise gewinnt ".".
+func inferDecimal(cells []string) string {
+	var dotVotes, commaVotes int
+	for _, raw := range cells {
+		s := strings.TrimSpace(raw)
+		if !numericLike(s) {
+			continue
+		}
+		lastDot := strings.LastIndexByte(s, '.')
+		lastComma := strings.LastIndexByte(s, ',')
+		switch {
+		case lastDot >= 0 && lastComma >= 0:
+			if lastComma > lastDot {
+				commaVotes++
+			} else {
+				dotVotes++
+			}
+		case lastComma >= 0:
+			if singleDecimalSeparator(s, ',') {
+				commaVotes++
+			}
+		case lastDot >= 0:
+			if singleDecimalSeparator(s, '.') {
+				dotVotes++
+			}
+		}
+	}
+	if commaVotes > dotVotes {
+		return ","
+	}
+	return "."
+}
+
+// numericLike meldet, ob s nur aus Ziffern, Dezimal-/Tausenderzeichen, Vorzeichen
+// und Exponenten bestehen könnte und mindestens eine Ziffer enthält.
+func numericLike(s string) bool {
+	if s == "" {
+		return false
+	}
+	hasDigit := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		case c == '.' || c == ',' || c == '+' || c == '-' || c == 'e' || c == 'E':
+		default:
+			return false
+		}
+	}
+	return hasDigit
+}
+
+// singleDecimalSeparator meldet, ob sep in s genau einmal vorkommt und von
+// ein bis zwei Ziffern (optional gefolgt von einem Exponenten) abgeschlossen
+// wird, z. B. "1,5" oder "12.34".
+func singleDecimalSeparator(s string, sep byte) bool {
+	if strings.Count(s, string(sep)) != 1 {
+		return false
+	}
+	rest := s[strings.IndexByte(s, sep)+1:]
+	if i := strings.IndexAny(rest, "eE"); i >= 0 {
+		rest = rest[:i]
+	}
+	if len(rest) < 1 || len(rest) > 2 {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// allCells liefert alle Zellen aller Records in einem flachen Slice.
+func allCells(records [][]string) []string {
+	var cells []string
+	for _, row := range records {
+		cells = append(cells, row...)
+	}
+	return cells
+}
+
+// stripThousandsSeparator entfernt das Tausendertrennzeichen other aus
+// Zellen, die auch das Dezimalzeichen decimal enthalten, z. B. "1.234,56"
+// bei decimal="," oder "1,234.56" bei decimal=".". Zellen ohne
+// Dezimalzeichen bleiben unverändert, damit z. B. "1.5" bei decimal=","
+// weiter als 1.5 gelesen wird.
+func stripThousandsSeparator(s string, other byte, decimal byte) string {
+	if !strings.ContainsRune(s, rune(decimal)) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == other && isThousandsGroup(s, i) {
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// isThousandsGroup meldet, ob das Zeichen an Position i (ein Separator) von
+// genau drei Ziffern und danach einem weiteren Separator oder dem Ende der
+// Zelle gefolgt wird.
+func isThousandsGroup(s string, i int) bool {
+	j := i + 1
+	for k := 0; k < 3; k++ {
+		if j+k >= len(s) || s[j+k] < '0' || s[j+k] > '9' {
+			return false
+		}
+	}
+	j += 3
+	if j >= len(s) {
+		return true
+	}
+	return s[j] == '.' || s[j] == ','
 }

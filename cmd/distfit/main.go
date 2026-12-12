@@ -55,9 +55,10 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 
 	fileFlag := fs.String("file", "", "Pfad zur Datei (.csv, .json, .txt)")
 	column := fs.String("column", "", "CSV/JSON: Spaltenname oder Feldname (ohne Angabe: einzige numerische Spalte/Feld)")
+	delimiter := fs.String("delimiter", "", "CSV: Feldtrennzeichen (auto, ;, ,, tab, |); Standard: auto")
 	allModels := fs.Bool("all", false, "Alle Modelle vergleichen statt nur das beste anzuzeigen")
 	format := fs.String("format", "text", "Ausgabeformat: text, json oder plot (ohne -all nur das AIC-beste Modell)")
-	decimal := fs.String("decimal", ".", "Dezimaltrennzeichen: . oder ,")
+	decimal := fs.String("decimal", "auto", "Dezimaltrennzeichen: auto, . oder ,")
 	zeroInflated := fs.Bool("zero-inflated", false, "Nullwerte als Zero-Inflated-Modell (Punktmasse bei 0) modellieren; nur ZI-Kandidaten werden verglichen (Standard: Nullwerte lassen Kandidaten mit Träger (0, ∞) scheitern)")
 	distName := fs.String("distribution", "", "Genau eine Verteilung fitten, ohne Vergleich (z. B. weibull)")
 	include := fs.String("include", "", "Nur diese Verteilungen verwenden, kommasepariert (z. B. weibull,gamma)")
@@ -102,7 +103,7 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 
 	filePath, err := resolveFilePath(*fileFlag, positional, allowPositional)
 	if err == nil {
-		err = validateFlags(filePath, *column, *format, *decimal)
+		err = validateFlags(filePath, *column, *delimiter, *format, *decimal)
 	}
 	bootMethod, bootErr := distribution.ParseBootstrapMethod(*bootstrapMethod)
 	if err == nil {
@@ -146,7 +147,7 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 		return exitUsage
 	}
 
-	ds, err := cli.ReadDataset(filePath, cli.ReadOptions{Column: *column, Decimal: *decimal})
+	ds, err := cli.ReadDataset(filePath, cli.ReadOptions{Column: *column, Delimiter: *delimiter, Decimal: *decimal})
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler beim Einlesen von %s: %v\n", filePath, err)
 		return exitFailure
@@ -439,7 +440,7 @@ func resolveFilePath(flagValue string, positional []string, allowPositional bool
 }
 
 // validateFlags prüft Flag-Kombinationen, bevor Daten gelesen werden.
-func validateFlags(filePath, column, format, decimal string) error {
+func validateFlags(filePath, column, delimiter, format, decimal string) error {
 	if filePath == "" {
 		return errors.New("bitte eine Datei angeben: -file=daten.csv oder distfit fit daten.csv")
 	}
@@ -452,13 +453,19 @@ func validateFlags(filePath, column, format, decimal string) error {
 	if column != "" && ext != ".csv" && ext != ".json" {
 		return errors.New("-column wird nur für CSV- und JSON-Dateien unterstützt")
 	}
+	if delimiter != "" && ext != ".csv" {
+		return errors.New("-delimiter wird nur für CSV-Dateien unterstützt")
+	}
+	if delimiter != "" && !cli.ValidDelimiterSpec(delimiter) {
+		return fmt.Errorf("ungültiges -delimiter %q (erlaubt: auto, ;, ,, tab, |)", delimiter)
+	}
 	switch format {
 	case "text", "json", "plot":
 	default:
 		return fmt.Errorf("ungültiges -format %q (erlaubt: text, json, plot)", format)
 	}
-	if decimal != "." && decimal != "," {
-		return fmt.Errorf("ungültiges -decimal %q (erlaubt: . oder ,)", decimal)
+	if decimal != "auto" && decimal != "." && decimal != "," {
+		return fmt.Errorf("ungültiges -decimal %q (erlaubt: auto, . oder ,)", decimal)
 	}
 	return nil
 }
@@ -1052,6 +1059,7 @@ func writeUsage(w io.Writer, fs *flag.FlagSet) {
 	fmt.Fprintln(w, "  distfit list distributions")
 	fmt.Fprintln(w, "  distfit -file=daten.csv -column=density -all")
 	fmt.Fprintln(w, "  distfit -file=daten.csv -column=2 -decimal=, -all -format=json")
+	fmt.Fprintln(w, "  distfit -file=daten.csv -delimiter=tab -column=density -all")
 	fmt.Fprintln(w, "  distfit -file=werte.txt -all -format=plot")
 	fmt.Fprintln(w, "  distfit -file=daten.csv -column=citric -zero-inflated -all")
 	fmt.Fprintln(w, "  distfit fit werte.txt -bootstrap=1000 -bootstrap-seed=42")
