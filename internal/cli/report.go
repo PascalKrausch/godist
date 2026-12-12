@@ -34,6 +34,8 @@ type FitRow struct {
 	CV *distribution.CVResult `json:"cv,omitempty"`
 	// Risk enthält die Quantil-, VaR/ES- und Überschreitungskennzahlen; nil, wenn -risk nicht gesetzt war.
 	Risk *distribution.RiskResult `json:"risk,omitempty"`
+	// ReturnLevels enthält die modellbasierten Rückkehrstufen; nil, wenn -return-periods nicht gesetzt war.
+	ReturnLevels []distribution.ReturnLevel `json:"return_levels,omitempty"`
 }
 
 // JSONSchemaVersion ist die Version des JSON-Vertrags (docs/json.schema.json).
@@ -56,6 +58,12 @@ type FitReport struct {
 	Dip *DipReport `json:"dip_test,omitempty"`
 	// Silverman enthält den Test auf mehr als k Modi; nil, wenn -silverman nicht gesetzt war.
 	Silverman *SilvermanReport `json:"silverman_test,omitempty"`
+	// TimeSeries enthält die Zeitreihendiagnose (ACF, PACF, Ljung-Box);
+	// nil, wenn -acf nicht gesetzt war.
+	TimeSeries *TimeSeriesReport `json:"time_series,omitempty"`
+	// BlockBootstrap enthält das Block-Bootstrap-Konfidenzintervall des
+	// Mittelwerts; nil, wenn -block-bootstrap nicht gesetzt war.
+	BlockBootstrap *BlockBootstrapReport `json:"block_bootstrap,omitempty"`
 	// TotalDurationMs ist die Walltime aller Fits zusammen in Millisekunden; 0, wenn nicht gemessen.
 	TotalDurationMs float64 `json:"total_duration_ms,omitempty"`
 }
@@ -82,16 +90,17 @@ func BuildFitReport(results []distribution.FitResult, failures []distribution.Fi
 
 	for _, result := range results {
 		report.Models = append(report.Models, FitRow{
-			Name:        result.Name,
-			Params:      paramsToMap(result.Dist),
-			AIC:         result.Metrics.AIC,
-			BIC:         result.Metrics.BIC,
-			KSStatistic: result.Metrics.KSStatistic,
-			RMSE:        result.Metrics.RMSE,
-			DurationMs:  result.Metrics.Duration.Seconds() * 1000,
-			Bootstrap:   result.Bootstrap,
-			CV:          result.CV,
-			Risk:        result.Risk,
+			Name:         result.Name,
+			Params:       paramsToMap(result.Dist),
+			AIC:          result.Metrics.AIC,
+			BIC:          result.Metrics.BIC,
+			KSStatistic:  result.Metrics.KSStatistic,
+			RMSE:         result.Metrics.RMSE,
+			DurationMs:   result.Metrics.Duration.Seconds() * 1000,
+			Bootstrap:    result.Bootstrap,
+			CV:           result.CV,
+			Risk:         result.Risk,
+			ReturnLevels: result.ReturnLevels,
 		})
 	}
 
@@ -113,6 +122,8 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 		writeDescriptive(w, report.Descriptive)
 		writeDipSection(w, report.Dip)
 		writeSilvermanSection(w, report.Silverman)
+		writeTimeSeriesSection(w, report.TimeSeries)
+		writeBlockBootstrapSection(w, report.BlockBootstrap)
 		return nil
 	}
 	fmt.Fprintln(w)
@@ -144,6 +155,8 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 	writeDescriptive(w, report.Descriptive)
 	writeDipSection(w, report.Dip)
 	writeSilvermanSection(w, report.Silverman)
+	writeTimeSeriesSection(w, report.TimeSeries)
+	writeBlockBootstrapSection(w, report.BlockBootstrap)
 
 	best := report.Models[0]
 
@@ -192,6 +205,7 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 	writeBootstrapSection(w, report.Models)
 	writeCVSection(w, report.Models)
 	writeRiskSection(w, report.Models)
+	writeReturnLevelsSection(w, report.Models)
 
 	if len(report.Failures) > 0 {
 		fmt.Fprintln(w)
@@ -396,8 +410,8 @@ func percentLabel(level float64) string {
 }
 
 // WriteSummary schreibt das Ergebnis des Einzelmodells (bestes Modell) als Zusammenfassung.
-// bootstrap, cv, risk, dip und silverman dürfen nil sein, wenn die jeweiligen Tests nicht liefen.
-func WriteSummary(w io.Writer, dist distribution.ContinuousDistribution, metrics distribution.FitMetrics, column string, descriptive stats.Summary, discarded int, bootstrap *distribution.BootstrapResult, cv *distribution.CVResult, risk *distribution.RiskResult, dip *DipReport, silverman *SilvermanReport) {
+// opts darf Nullfelder enthalten, wenn die jeweiligen Tests nicht liefen.
+func WriteSummary(w io.Writer, dist distribution.ContinuousDistribution, metrics distribution.FitMetrics, column string, descriptive stats.Summary, discarded int, opts SummaryOptions) {
 	fmt.Fprintln(w, "=== GODIST FITTER ERGEBNIS ===")
 	if column != "" {
 		fmt.Fprintf(w, "Spalte:         %s\n", column)
@@ -413,19 +427,24 @@ func WriteSummary(w io.Writer, dist distribution.ContinuousDistribution, metrics
 	if getDistributionName(dist) == "GEV" {
 		fmt.Fprintln(w, extremeValueNote)
 	}
-	if bootstrap != nil {
-		writeBootstrapBlock(w, bootstrap)
+	if opts.Bootstrap != nil {
+		writeBootstrapBlock(w, opts.Bootstrap)
 	}
-	if cv != nil {
-		writeCVBlock(w, cv)
+	if opts.CV != nil {
+		writeCVBlock(w, opts.CV)
 	}
-	if risk != nil {
-		writeRiskBlock(w, risk)
+	if opts.Risk != nil {
+		writeRiskBlock(w, opts.Risk)
+	}
+	if len(opts.ReturnLevels) > 0 {
+		writeReturnLevelsBlock(w, opts.ReturnLevels)
 	}
 	fmt.Fprintln(w)
 	writeDescriptive(w, descriptive)
-	writeDipSection(w, dip)
-	writeSilvermanSection(w, silverman)
+	writeDipSection(w, opts.Dip)
+	writeSilvermanSection(w, opts.Silverman)
+	writeTimeSeriesSection(w, opts.TimeSeries)
+	writeBlockBootstrapSection(w, opts.BlockBootstrap)
 }
 
 // writeCVBlock gibt die Cross-Validation eines einzelnen Modells aus.

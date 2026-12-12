@@ -35,6 +35,9 @@ type FitResult struct {
 	// Risk enthält die Quantil-, VaR/ES- und Überschreitungskennzahlen,
 	// falls -risk gesetzt war.
 	Risk *RiskResult
+	// ReturnLevels enthält die modellbasierten Rückkehrstufen (Return Levels),
+	// falls -return-periods gesetzt war.
+	ReturnLevels []ReturnLevel
 }
 
 // FitMetrics enthält verschiedene Metriken zur Bewertung der Güte eines Fits.

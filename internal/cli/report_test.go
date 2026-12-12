@@ -45,7 +45,7 @@ func TestWriteTextReportWarnsForGEV(t *testing.T) {
 	}
 
 	buf.Reset()
-	WriteSummary(&buf, gev, distribution.FitMetrics{AIC: 10, BIC: 11}, "", stats.Summary{N: 10}, 0, nil, nil, nil, nil, nil)
+	WriteSummary(&buf, gev, distribution.FitMetrics{AIC: 10, BIC: 11}, "", stats.Summary{N: 10}, 0, SummaryOptions{})
 	if !strings.Contains(buf.String(), "Extremwertverteilung") {
 		t.Error("Zusammenfassung enthält keinen GEV-Hinweis")
 	}
@@ -176,7 +176,7 @@ func TestWriteSummaryWithOptionalSections(t *testing.T) {
 		"col",
 		stats.Summary{N: 7},
 		2,
-		boot, nil, nil, dip, silverman,
+		SummaryOptions{Bootstrap: boot, Dip: dip, Silverman: silverman},
 	)
 	out := buf.String()
 
@@ -269,7 +269,7 @@ func TestWriteSummaryWithRisk(t *testing.T) {
 		"col",
 		stats.Summary{N: 7},
 		0,
-		nil, nil, risk, nil, nil,
+		SummaryOptions{Risk: risk},
 	)
 	out := buf.String()
 	for _, want := range []string{"Risikokennzahlen (obere Tail", "95%: VaR =", "ES =", "obs>VaR = 0.07"} {

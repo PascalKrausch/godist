@@ -83,6 +83,14 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	riskConfidence := fs.String("risk-confidence", "0.95,0.99", "Konfidenzniveaus für VaR und Expected Shortfall, kommasepariert (Werte in (0, 1))")
 	riskThresholds := fs.String("risk-thresholds", "", "Schwellenwerte für Überschreitungswahrscheinlichkeiten P(X > t), kommasepariert (leer = keine)")
 	riskModel := fs.String("risk-model", "all", "Für welche Modelle Risiko-Kennzahlen laufen: best oder all")
+	acf := fs.Bool("acf", false, "Zeitreihendiagnose auf die Stichprobe in Eingabereihenfolge: ACF, PACF und Ljung-Box-Test (setzt äquidistante Beobachtungen voraus)")
+	acfMaxLag := fs.Int("acf-maxlag", 10, "Maximaler Lag für -acf (ACF, PACF und Ljung-Box)")
+	blockBootstrap := fs.Int("block-bootstrap", 0, "Zirkuläre Block-Bootstrap-Wiederholungen für das Konfidenzintervall des Mittelwerts (0 = aus; erhält Autokorrelation)")
+	blockLength := fs.Int("block-length", 0, "Blocklänge L des Block-Bootstraps; 0 = automatisch (n^(1/3) aufgerundet)")
+	blockCI := fs.Float64("block-ci", 0.95, "Konfidenzniveau der Block-Bootstrap-Intervalle in (0, 1)")
+	blockSeed := fs.Uint64("block-seed", 0, "Seed für reproduzierbare Block-Bootstrap-Läufe (0 = zufällig, wird auf stderr ausgegeben)")
+	returnPeriods := fs.String("return-periods", "", "Wiederkehrperioden T für modellbasierte Return Levels, kommasepariert (z. B. 10,50,100; leer = aus)")
+	returnModel := fs.String("return-model", "all", "Für welche Modelle Return Levels laufen: best oder all")
 
 	positional, err := parseArgs(fs, args)
 	if err != nil {
@@ -118,6 +126,19 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	}
 	if err == nil {
 		err = validateRiskFlags(fs, *risk, riskCfg, *riskModel)
+	}
+	if err == nil {
+		err = validateACFFlags(fs, *acf, *acfMaxLag, *format)
+	}
+	if err == nil {
+		err = validateBlockBootstrapFlags(fs, *blockBootstrap, *blockLength, *blockCI)
+	}
+	var returnPeriodsList []float64
+	if err == nil {
+		returnPeriodsList, err = buildReturnPeriods(*returnPeriods)
+	}
+	if err == nil {
+		err = validateReturnLevelFlags(fs, *returnPeriods, *returnModel)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler: %v\n\n", err)
@@ -192,6 +213,63 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 			Seed:               res.Seed,
 		}
 	}
+	if (*acf || *blockBootstrap > 0) && len(ds.Discarded) > 0 {
+		fmt.Fprintf(stderr, "Warnung: %d Werte wurden verworfen; die Zeitreihendiagnose (-acf, -block-bootstrap) setzt lückenlose, äquidistante Beobachtungen voraus\n", len(ds.Discarded))
+	}
+	var timeSeriesReport *cli.TimeSeriesReport
+	if *acf {
+		// Der effektive Maximal-Lag folgt der statsmodels-Konvention nlags < n/2,
+		// damit das Yule-Walker-System für die PACF stabil bleibt.
+		effectiveLag := min(*acfMaxLag, max(1, (len(ds.Values)-1)/2))
+		acfVals, acfErr := distribution.Autocorrelation(ds.Values, effectiveLag)
+		if acfErr != nil {
+			fmt.Fprintf(stderr, "Fehler: ACF fehlgeschlagen: %v\n", acfErr)
+			return exitFailure
+		}
+		pacfVals, pacfErr := distribution.PACF(ds.Values, effectiveLag)
+		if pacfErr != nil {
+			fmt.Fprintf(stderr, "Fehler: PACF fehlgeschlagen: %v\n", pacfErr)
+			return exitFailure
+		}
+		lb, lbErr := distribution.LjungBoxTest(ds.Values, effectiveLag)
+		if lbErr != nil {
+			fmt.Fprintf(stderr, "Fehler: Ljung-Box-Test fehlgeschlagen: %v\n", lbErr)
+			return exitFailure
+		}
+		timeSeriesReport = &cli.TimeSeriesReport{
+			MaxLag:   effectiveLag,
+			ACF:      acfVals,
+			PACF:     pacfVals,
+			LjungBox: lb,
+		}
+	}
+	var blockBootReport *cli.BlockBootstrapReport
+	if *blockBootstrap > 0 {
+		L := *blockLength
+		if L == 0 {
+			L = autoBlockLength(len(ds.Values))
+		}
+		blockCfg := distribution.BlockBootstrapConfig{
+			BlockLength: L,
+			B:           *blockBootstrap,
+			Level:       *blockCI,
+			Seed:        *blockSeed,
+		}
+		if blockCfg.Seed == 0 {
+			blockCfg.Seed = distribution.RandomBootstrapSeed()
+		}
+		res, bbErr := distribution.BlockBootstrapCI(ds.Values, sampleMean, blockCfg)
+		if bbErr != nil {
+			fmt.Fprintf(stderr, "Fehler: Block-Bootstrap fehlgeschlagen: %v\n", bbErr)
+			return exitFailure
+		}
+		blockBootReport = &cli.BlockBootstrapReport{
+			Statistic:            "mean",
+			BlockBootstrapResult: *res,
+		}
+		fmt.Fprintf(stderr, "Block-Bootstrap: %d Wiederholungen (L=%d, %.0f%%-KI, Seed %d, Statistik: mean)\n",
+			blockCfg.B, L, blockCfg.Level*100, res.Seed)
+	}
 	cvCfg := distribution.CVConfig{
 		Folds:   *cvFolds,
 		Repeats: *cv,
@@ -204,10 +282,56 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 		fmt.Fprintf(stderr, "Cross-Validation: %d Wiederholungen x %d Folds (Seed %d, Modell: %s)\n",
 			cvCfg.Repeats, cvCfg.Folds, cvCfg.Seed, *cvModel)
 	}
-	if *allModels {
-		return runAll(stdout, stderr, ds, filePath, *format, fitters, bootCfg, *bootstrapModel, cvCfg, *cvModel, riskCfg, *riskModel, dipReport, silvermanReport, silvermanResult)
+	cfg := runConfig{
+		format:         *format,
+		fitters:        fitters,
+		bootstrap:      bootCfg,
+		bootstrapScope: *bootstrapModel,
+		cv:             cvCfg,
+		cvScope:        *cvModel,
+		risk:           riskCfg,
+		riskScope:      *riskModel,
+		returnPeriods:  returnPeriodsList,
+		returnScope:    *returnModel,
+		diagnostics: diagnostics{
+			dip:          dipReport,
+			silverman:    silvermanReport,
+			silvermanRes: silvermanResult,
+			timeSeries:   timeSeriesReport,
+			blockBoot:    blockBootReport,
+		},
 	}
-	return runBest(stdout, stderr, ds, filePath, *format, fitters, bootCfg, cvCfg, riskCfg, dipReport, silvermanReport, silvermanResult)
+	if *allModels {
+		return runAll(stdout, stderr, ds, filePath, cfg)
+	}
+	return runBest(stdout, stderr, ds, filePath, cfg)
+}
+
+// runConfig bündelt die Fit- und Diagnoseoptionen für runAll und runBest.
+// Scopes steuern, für welche Modelle Bootstrap, CV, Risiko-Kennzahlen und
+// Return Levels berechnet werden ("best", "all" oder bei cv eine Zahl).
+type runConfig struct {
+	format         string
+	fitters        []distribution.Fitter
+	bootstrap      distribution.BootstrapConfig
+	bootstrapScope string
+	cv             distribution.CVConfig
+	cvScope        string
+	risk           distribution.RiskConfig
+	riskScope      string
+	returnPeriods  []float64
+	returnScope    string
+	diagnostics
+}
+
+// diagnostics sind die fertig berechneten Berichte der stichprobenbasierten
+// Diagnosen; alle Felder dürfen nil sein, wenn die jeweilige Option aus ist.
+type diagnostics struct {
+	dip          *cli.DipReport
+	silverman    *cli.SilvermanReport
+	silvermanRes *distribution.SilvermanTestResult
+	timeSeries   *cli.TimeSeriesReport
+	blockBoot    *cli.BlockBootstrapReport
 }
 
 // selectFitters übersetzt die Auswahl-Flags in Kandidaten. -distribution ist ein Sonderfall
@@ -447,6 +571,116 @@ func validateCVFlags(fs *flag.FlagSet, repeats, folds int, scope string) error {
 	return fmt.Errorf("ungültiges -cv-model %q (erlaubt: best, all oder eine Zahl >= 1)", scope)
 }
 
+// validateACFFlags prüft die -acf-Optionen. -acf ist mit -format=plot nicht
+// kombinierbar, weil das Dashboard die Diagnose nicht anzeigt; -acf-maxlag
+// ohne -acf ist ein Aufruffehler.
+func validateACFFlags(fs *flag.FlagSet, enabled bool, maxLag int, format string) error {
+	if enabled {
+		if maxLag < 1 {
+			return fmt.Errorf("-acf-maxlag muss >= 1 sein, erhalten: %d", maxLag)
+		}
+		if format == "plot" {
+			return errors.New("-acf ist mit -format=plot nicht kombinierbar (Text- oder JSON-Ausgabe verwenden)")
+		}
+		return nil
+	}
+	var stray []string
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "acf-maxlag" {
+			stray = append(stray, "-"+f.Name)
+		}
+	})
+	if len(stray) > 0 {
+		return fmt.Errorf("%s erfordert -acf", strings.Join(stray, ", "))
+	}
+	return nil
+}
+
+// validateBlockBootstrapFlags prüft die Block-Bootstrap-Optionen. Wie bei
+// -bootstrap sind die Unteroptionen ohne -block-bootstrap > 0 ein Aufruffehler.
+func validateBlockBootstrapFlags(fs *flag.FlagSet, b, blockLen int, level float64) error {
+	if b < 0 {
+		return errors.New("-block-bootstrap muss >= 0 sein")
+	}
+	if blockLen < 0 {
+		return fmt.Errorf("-block-length muss >= 0 sein, erhalten: %d", blockLen)
+	}
+	if level <= 0 || level >= 1 {
+		return fmt.Errorf("ungültiges -block-ci %v (erlaubt: Wert in (0, 1))", level)
+	}
+	if b == 0 {
+		var stray []string
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "block-length", "block-ci", "block-seed":
+				stray = append(stray, "-"+f.Name)
+			}
+		})
+		if len(stray) > 0 {
+			return fmt.Errorf("%s erfordert -block-bootstrap > 0", strings.Join(stray, ", "))
+		}
+	}
+	return nil
+}
+
+// buildReturnPeriods parst -return-periods. Jede Wiederkehrperiode muss
+// endlich und größer als 1 sein (T = 1 ergäbe das 0-Quantil). Ein leerer
+// String ergibt nil.
+func buildReturnPeriods(list string) ([]float64, error) {
+	if strings.TrimSpace(list) == "" {
+		return nil, nil
+	}
+	periods, err := parseFloatList(list)
+	if err != nil {
+		return nil, fmt.Errorf("-return-periods: %w", err)
+	}
+	for _, p := range periods {
+		if p <= 1 {
+			return nil, fmt.Errorf("-return-periods: Wiederkehrperiode %v muss > 1 sein", p)
+		}
+	}
+	return periods, nil
+}
+
+// validateReturnLevelFlags prüft den Return-Level-Scope. -return-model ohne
+// gesetzte -return-periods ist ein Aufruffehler.
+func validateReturnLevelFlags(fs *flag.FlagSet, periods, scope string) error {
+	if strings.TrimSpace(periods) == "" {
+		var stray []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "return-model" {
+				stray = append(stray, "-"+f.Name)
+			}
+		})
+		if len(stray) > 0 {
+			return errors.New("-return-model erfordert -return-periods")
+		}
+		return nil
+	}
+	if scope != "best" && scope != "all" {
+		return fmt.Errorf("ungültiges -return-model %q (erlaubt: best, all)", scope)
+	}
+	return nil
+}
+
+// sampleMean ist die Bootstrap-Statistik für -block-bootstrap: der
+// Stichprobenmittelwert.
+func sampleMean(sample []float64) float64 {
+	sum := 0.0
+	for _, v := range sample {
+		sum += v
+	}
+	return sum / float64(len(sample))
+}
+
+// autoBlockLength wählt die Blocklänge nach der Faustregel ceil(n^(1/3)).
+func autoBlockLength(n int) int {
+	if n < 1 {
+		return 1
+	}
+	return max(1, int(math.Ceil(math.Pow(float64(n), 1.0/3.0))))
+}
+
 // applyBootstrap führt die Bootstrap-Wiederholungen für die gewählten Modelle aus
 // und hängt das Ergebnis an FitResult.Bootstrap. scope "best" beschränkt auf das
 // Modell mit dem kleinsten AIC, "all" auf alle erfolgreichen Fits.
@@ -655,29 +889,50 @@ func cvScopeIndices(results []distribution.FitResult, scope string) []int {
 	return order[:1]
 }
 
+// applyReturnLevels berechnet die modellbasierten Return Levels für die
+// konfigurierten Wiederkehrperioden und hängt das Ergebnis an
+// FitResult.ReturnLevels. scope "best" beschränkt auf das Modell mit dem
+// kleinsten AIC, "all" auf alle erfolgreichen Fits.
+func applyReturnLevels(results []distribution.FitResult, periods []float64, scope string, stderr io.Writer) {
+	if len(periods) == 0 {
+		return
+	}
+	for _, i := range cvScopeIndices(results, scope) {
+		levels, err := distribution.ComputeReturnLevels(results[i].Dist, periods)
+		if err != nil {
+			fmt.Fprintf(stderr, "Warnung: Return Levels für %s fehlgeschlagen: %v\n", results[i].Name, err)
+			continue
+		}
+		results[i].ReturnLevels = levels
+	}
+}
+
 // runAll vergleicht alle Verteilungen und gibt den Bericht aus.
-func runAll(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, bootScope string, cvCfg distribution.CVConfig, cvScope string, riskCfg distribution.RiskConfig, riskScope string, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
+func runAll(stdout, stderr io.Writer, ds cli.Dataset, filePath string, cfg runConfig) int {
 	start := time.Now()
-	results, failures, err := distribution.SelectAllModelsFromFitters(ds.Values, fitters)
+	results, failures, err := distribution.SelectAllModelsFromFitters(ds.Values, cfg.fitters)
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler: Fitting fehlgeschlagen: %v\n", err)
 		return exitFailure
 	}
-	applyBootstrap(results, fitters, ds.Values, bootCfg, bootScope, stderr)
-	applyCV(results, fitters, ds.Values, cvCfg, cvScope, stderr)
-	applyRisk(results, ds.Values, riskCfg, riskScope, stderr)
+	applyBootstrap(results, cfg.fitters, ds.Values, cfg.bootstrap, cfg.bootstrapScope, stderr)
+	applyCV(results, cfg.fitters, ds.Values, cfg.cv, cfg.cvScope, stderr)
+	applyRisk(results, ds.Values, cfg.risk, cfg.riskScope, stderr)
+	applyReturnLevels(results, cfg.returnPeriods, cfg.returnScope, stderr)
 	totalDuration := time.Since(start)
 
-	if format == "plot" {
-		return runPlot(stderr, ds.Values, results, totalDuration, silvermanResult)
+	if cfg.format == "plot" {
+		return runPlot(stderr, ds.Values, results, totalDuration, cfg.silvermanRes)
 	}
 
 	report := cli.BuildFitReport(results, failures, filePath, ds.Column, stats.Describe(ds.Values), len(ds.Discarded))
-	report.Dip = dip
-	report.Silverman = silverman
+	report.Dip = cfg.dip
+	report.Silverman = cfg.silverman
+	report.TimeSeries = cfg.timeSeries
+	report.BlockBootstrap = cfg.blockBoot
 	report.TotalDurationMs = float64(totalDuration) / float64(time.Millisecond)
 
-	if format == "json" {
+	if cfg.format == "json" {
 		if err := cli.WriteJSONReport(stdout, report); err != nil {
 			fmt.Fprintf(stderr, "Fehler: JSON-Ausgabe fehlgeschlagen: %v\n", err)
 			return exitFailure
@@ -720,9 +975,11 @@ func runPlot(stderr io.Writer, values []float64, results []distribution.FitResul
 
 // runBest gibt nur das AIC-beste Modell aus. Mit -format=json erscheint es als
 // einziger Eintrag im JSON-Bericht, mit -format=plot als einziges Dashboard-Modell.
-func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, fitters []distribution.Fitter, bootCfg distribution.BootstrapConfig, cvCfg distribution.CVConfig, riskCfg distribution.RiskConfig, dip *cli.DipReport, silverman *cli.SilvermanReport, silvermanResult *distribution.SilvermanTestResult) int {
+// Bootstrap, CV, Risiko-Kennzahlen und Return Levels laufen immer nur für das
+// beste Modell (scope "best"), unabhängig von den konfigurierten Scopes.
+func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath string, cfg runConfig) int {
 	start := time.Now()
-	results, failures, err := distribution.SelectAllModelsFromFitters(ds.Values, fitters)
+	results, failures, err := distribution.SelectAllModelsFromFitters(ds.Values, cfg.fitters)
 	if err != nil {
 		fmt.Fprintf(stderr, "Fehler: Fitting fehlgeschlagen: %v\n", err)
 		return exitFailure
@@ -737,22 +994,25 @@ func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, 
 			best = i
 		}
 	}
-	applyBootstrap(results, fitters, ds.Values, bootCfg, "best", stderr)
-	applyCV(results, fitters, ds.Values, cvCfg, "best", stderr)
-	applyRisk(results, ds.Values, riskCfg, "best", stderr)
+	applyBootstrap(results, cfg.fitters, ds.Values, cfg.bootstrap, "best", stderr)
+	applyCV(results, cfg.fitters, ds.Values, cfg.cv, "best", stderr)
+	applyRisk(results, ds.Values, cfg.risk, "best", stderr)
+	applyReturnLevels(results, cfg.returnPeriods, "best", stderr)
 	result := results[best]
 	totalDuration := time.Since(start)
 
-	if format == "plot" {
-		return runPlot(stderr, ds.Values, []distribution.FitResult{result}, totalDuration, silvermanResult)
+	if cfg.format == "plot" {
+		return runPlot(stderr, ds.Values, []distribution.FitResult{result}, totalDuration, cfg.silvermanRes)
 	}
 
-	if format == "json" {
+	if cfg.format == "json" {
 		desc := stats.Describe(ds.Values)
 		report := cli.BuildFitReport([]distribution.FitResult{result}, failures, filePath, ds.Column, desc, len(ds.Discarded))
 		report.Candidates = len(results) + len(failures)
-		report.Dip = dip
-		report.Silverman = silverman
+		report.Dip = cfg.dip
+		report.Silverman = cfg.silverman
+		report.TimeSeries = cfg.timeSeries
+		report.BlockBootstrap = cfg.blockBoot
 		report.TotalDurationMs = float64(totalDuration) / float64(time.Millisecond)
 		if err := cli.WriteJSONReport(stdout, report); err != nil {
 			fmt.Fprintf(stderr, "Fehler: JSON-Ausgabe fehlgeschlagen: %v\n", err)
@@ -761,7 +1021,16 @@ func runBest(stdout, stderr io.Writer, ds cli.Dataset, filePath, format string, 
 		return exitOK
 	}
 
-	cli.WriteSummary(stdout, result.Dist, result.Metrics, ds.Column, stats.Describe(ds.Values), len(ds.Discarded), result.Bootstrap, result.CV, result.Risk, dip, silverman)
+	cli.WriteSummary(stdout, result.Dist, result.Metrics, ds.Column, stats.Describe(ds.Values), len(ds.Discarded), cli.SummaryOptions{
+		Bootstrap:      result.Bootstrap,
+		CV:             result.CV,
+		Risk:           result.Risk,
+		ReturnLevels:   result.ReturnLevels,
+		Dip:            cfg.dip,
+		Silverman:      cfg.silverman,
+		TimeSeries:     cfg.timeSeries,
+		BlockBootstrap: cfg.blockBoot,
+	})
 	return exitOK
 }
 
@@ -787,6 +1056,7 @@ func writeUsage(w io.Writer, fs *flag.FlagSet) {
 	fmt.Fprintln(w, "  distfit -file=daten.csv -column=citric -zero-inflated -all")
 	fmt.Fprintln(w, "  distfit fit werte.txt -bootstrap=1000 -bootstrap-seed=42")
 	fmt.Fprintln(w, "  distfit fit werte.txt -dip -dip-seed=42")
+	fmt.Fprintln(w, "  distfit fit zeiten.txt -acf -block-bootstrap=500 -return-periods=10,50,100")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Exit-Codes: 0 Erfolg, 1 Daten- oder Fitting-Fehler, 2 Aufruf-Fehler")
 }

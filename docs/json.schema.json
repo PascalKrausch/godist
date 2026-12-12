@@ -71,6 +71,45 @@
       },
       "description": "Silvermans kritische-Bandbreiten-Test der Nullhypothese höchstens k Modi. Nur vorhanden bei -silverman."
     },
+    "time_series": {
+      "type": "object",
+      "required": ["max_lag", "acf", "pacf", "ljung_box"],
+      "properties": {
+        "max_lag": { "type": "integer", "minimum": 1, "description": "Wirksamer Maximal-Lag; kann unter -acf-maxlag liegen (statistische Obergrenze n/2)." },
+        "acf": { "type": "array", "items": { "type": "number" }, "description": "Biased Autokorrelationsfunktion, acf[0] = 1." },
+        "pacf": { "type": "array", "items": { "type": "number" }, "description": "Partielle Autokorrelation (Yule-Walker); pacf[0] = 1 als Lag-0-Platzhalter." },
+        "ljung_box": {
+          "type": "object",
+          "required": ["lags", "q", "p_value"],
+          "properties": {
+            "lags": { "type": "integer", "minimum": 1 },
+            "q": { "type": "number", "minimum": 0 },
+            "p_value": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "description": "Ljung-Box-Test auf seriell unabhaengige Beobachtungen; lags = max_lag."
+        }
+      },
+      "description": "Zeitreihendiagnose der Eingabestichprobe in Eingabereihenfolge (ACF, PACF, Ljung-Box). Nur vorhanden bei -acf."
+    },
+    "block_bootstrap": {
+      "type": "object",
+      "required": ["method", "statistic", "block_length", "requested", "replicates", "failed", "level", "seed", "mean", "lo", "hi"],
+      "properties": {
+        "method": { "enum": ["circular-block"] },
+        "statistic": { "type": "string", "description": "Ausgewertete Stichprobenfunktion; derzeit immer mean." },
+        "block_length": { "type": "integer", "minimum": 1 },
+        "requested": { "type": "integer", "minimum": 1 },
+        "replicates": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "level": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "seed": { "type": "integer", "minimum": 0 },
+        "duration_ms": { "type": "number", "minimum": 0 },
+        "mean": { "type": "number" },
+        "lo": { "type": "number" },
+        "hi": { "type": "number" }
+      },
+      "description": "Zirkulaerer Block-Bootstrap fuer den Mittelwert der Eingabereihe. Nur vorhanden bei -block-bootstrap > 0."
+    },
     "descriptive": {
       "type": "object",
       "required": ["n", "mean", "median", "variance", "std_dev", "min", "q1", "q3", "max", "skewness", "kurtosis", "ties", "tie_rate", "max_tie_run"],
@@ -139,7 +178,20 @@
         "risk": {
           "$ref": "#/$defs/riskResult",
           "description": "Quantil-, VaR/ES- und Ueberschreitungskennzahlen der oberen Tail; nur vorhanden, wenn -risk gesetzt war."
+        },
+        "return_levels": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/returnLevel" },
+          "description": "Modellbasierte Rueckkehrstufen z_T = Q(1 - 1/T) zu den in -return-periods konfigurierten Perioden; nur vorhanden, wenn -return-periods gesetzt war."
         }
+      }
+    },
+    "returnLevel": {
+      "type": "object",
+      "required": ["period", "level"],
+      "properties": {
+        "period": { "type": "number", "exclusiveMinimum": 1, "description": "Wiederkehrperiode T > 1." },
+        "level": { "$ref": "#/$defs/nullableNumber", "description": "Return Level z_T = Q(1 - 1/T); null, wenn Quantile dort keinen endlichen Wert liefert." }
       }
     },
     "riskResult": {

@@ -71,6 +71,14 @@ Verworfene Eingaben (leere Zellen, Text, `NaN`, `±Inf`, `null`) werden nicht st
 | `-risk-confidence` | Liste, kommasepariert | Konfidenzniveaus α in (0, 1) für VaR und Expected Shortfall. Standard: `0.95,0.99`. Erfordert `-risk`. |
 | `-risk-thresholds` | Liste, kommasepariert | Schwellenwerte t für `P(X > t)`. Standard: leer (kein Block). Erfordert `-risk`. |
 | `-risk-model` | `best` oder `all` | Für welche Modelle Risiko-Kennzahlen laufen: nur das AIC-beste (`best`) oder alle erfolgreichen Fits (`all`, Standard). Erfordert `-risk`. |
+| `-acf` | – | Zeitreihendiagnose auf die Stichprobe in Eingabereihenfolge: ACF, PACF und Ljung-Box-Test. Siehe unten. |
+| `-acf-maxlag` | Ganzzahl ≥ 1 | Maximaler Lag für `-acf`. Standard: `10`; wirksam ist höchstens `⌊(n−1)/2⌋`. Erfordert `-acf`. |
+| `-block-bootstrap` | Ganzzahl ≥ 0 | Zirkuläre Block-Bootstrap-Wiederholungen für das Konfidenzintervall des Mittelwerts. `0` = aus (Standard). |
+| `-block-length` | Ganzzahl ≥ 0 | Blocklänge L des Block-Bootstraps. `0` = automatisch (`⌈n^(1/3)⌉`). Erfordert `-block-bootstrap`. |
+| `-block-ci` | Zahl in (0, 1) | Konfidenzniveau der Block-Bootstrap-Intervalle. Standard: `0.95`. Erfordert `-block-bootstrap`. |
+| `-block-seed` | Ganzzahl ≥ 0 | Fester Seed für reproduzierbare Läufe. `0` = zufällig; der wirksame Seed steht dann auf stderr. Erfordert `-block-bootstrap`. |
+| `-return-periods` | Liste, kommasepariert | Wiederkehrperioden T > 1 für modellbasierte Return Levels (z. B. `10,50,100`). Leer = aus. |
+| `-return-model` | `best` oder `all` | Für welche Modelle Return Levels laufen: nur das AIC-beste (`best`) oder alle erfolgreichen Fits (`all`, Standard). Erfordert `-return-periods`. |
 
 Im Hilfetext (`distfit -h`) stehen dieselben Flags mit Kurzbeschreibung.
 
@@ -253,6 +261,44 @@ distfit fit werte.txt -all -risk -risk-thresholds=5,10 -risk-model=all
 Die Flags ohne `-risk` sind ein Aufruffehler (Exit `2`); die Niveau-Listen werden sortiert und dedupliziert. Im Textbericht erscheint eine VaR/ES-Tabelle pro Modell sowie Quantile und Überschreitungen für das AIC-beste Modell; im Einzelmodus ein kompakter Block. `-format=plot` zeigt die Kennzahlen nicht an; sie stehen in Text- und JSON-Ausgabe (`models[].risk`).
 
 **Empirische Benchmarks (In-sample-Kalibrierung):** Zu jedem Modellwert liefert `-risk` den empirischen Gegenwert aus derselben Stichprobe: das Typ-7-Stichprobenquantil zu jedem Quantilniveau, den beobachteten Überschreitungsanteil `P̂(X > t)` zu jeder Schwelle und den Anteil der Beobachtungen über dem modellierten VaR (`empirical_exceedance` im JSON, `obs>VaR` im Text). Letzterer ist der In-sample-Backtest des VaR: für ein kalibriertes Modell sollte er nahe am Soll `1−α` liegen (z. B. 5 % bei α = 95 %). Die Werte sind deterministisch und in-sample — sie prüfen die Kalibrierung, keine Out-of-sample-Güte.
+
+## Zeitreihendiagnose (`-acf`, `-block-bootstrap`)
+
+Die Fit-Pipeline behandelt die Werte als **ungeordnete Stichprobe**. Für geordnete Reihen (Messreihen, Zeitreihen) stehen zwei Diagnosen auf die Eingabereihenfolge zur Verfügung — die Reihenfolge der Datei bleibt erhalten, alle Fits sortieren nur Kopien.
+
+Mit `-acf` werden auf die bereinigte Reihe in Eingabereihenfolge berechnet:
+
+- **ACF** (autocorrelation function): biased Sample-ACF ρ̂(k) = Σ(x_t−x̄)(x_{t+k}−x̄) / Σ(x_t−x̄)² für die Lags 0 bis `-acf-maxlag` (Standard `10`; wirksam höchstens `⌊(n−1)/2⌋`, damit das Yule-Walker-System stabil bleibt).
+- **PACF** (partial autocorrelation): Yule-Walker-Schätzung über die Durbin-Levinson-Rekursion; analog statsmodels `pacf(method="ywm")`.
+- **Ljung-Box-Test** auf den Lags bis `max_lag`: Q-Statistik mit p-Wert aus der Chi-Quadrat-Verteilung; ein kleiner p-Wert spricht gegen seriell unabhängige Beobachtungen.
+
+```bash
+distfit fit messreihe.txt -acf
+distfit fit messreihe.txt -acf -acf-maxlag=20 -all -format=json
+```
+
+Mit `-block-bootstrap=B` wird zusätzlich ein zirkulärer Block-Bootstrap auf die Reihe angewendet: Blöcke der Länge L werden mit Zurücklegen neu angeordnet (L = 1 entspricht dem gewöhnlichen iid-Bootstrap). Pro Replikat wird der Stichprobenmittelwert berechnet und ein Perzentil-Konfidenzintervall zum Niveau `-block-ci` geschätzt. Die Blocklänge `-block-length` ist standardmäßig automatisch `⌈n^(1/3)⌉`; bei bekannter Abhängigkeitslänge sollte sie auf den Abklingbereich der ACF abgestimmt werden. Der Seed `-block-seed` macht den Lauf reproduzierbar.
+
+```bash
+distfit fit messreihe.txt -block-bootstrap=1000 -block-length=12 -block-seed=42
+```
+
+Beide Diagnosen setzen **äquidistante, lückenlose Beobachtungen** voraus. Verwarfene Eingaben (`discarded` > 0) erzeugen ungleiche Abstände — die CLI warnt in diesem Fall auf stderr. Konstante Reihen sind bereits durch die Mindeststichproben-Prüfung ausgeschlossen. `-acf` ist mit `-format=plot` nicht kombinierbar (Exit `2`), weil das Dashboard die Diagnose nicht anzeigt; die Unterflags ohne das jeweilige Hauptflag sind ebenfalls ein Aufruffehler.
+
+Im Textbericht erscheinen ACF/PACF als Lag-Tabelle mit Ljung-Box-Zeile und das Block-Bootstrap-Intervall als eigener Block; im JSON stehen `time_series` und `block_bootstrap` als optionale Top-Level-Felder (siehe [JSON.md](JSON.md)).
+
+## Return Levels (`-return-periods`)
+
+Mit `-return-periods=T1,T2,...` werden modellbasierte Rückkehrstufen (Return Levels) berechnet: Die Wiederkehrperiode T ergibt die Überschreitungswahrscheinlichkeit `1/T` pro Zeiteinheit, der Return Level ist das Quantil `z_T = Q(1 − 1/T)` der angepassten Verteilung. `-return-model` steuert den Umfang wie bei `-risk-model` (`best` oder `all`, Standard `all`).
+
+```bash
+distfit fit extremwerte.txt -return-periods=10,50,100
+distfit fit extremwerte.txt -all -return-periods=10,50,100,1000 -return-model=all
+```
+
+Perioden müssen endlich und größer als 1 sein; die Liste wird sortiert und dedupliziert. Return Levels sind eine Extrapolation des Modell-Tails: Sie setzen ein sinnvoll spezifiziertes Modell und näherungsweise **Stationarität** der Reihe voraus (die Zeitreihendiagnose oben gibt Hinweise auf Abhängigkeit oder Trends). Ein `null`-Level im JSON bedeutet, dass `Quantile` an der Stelle keinen endlichen Wert liefert.
+
+Im Textbericht erscheint eine Tabelle `Model × T=…`; im Einzelmodus ein kompakter Block. Die Werte stehen in JSON als `models[].return_levels` (`period`, `level`).
 
 ## Ausgabeformate
 
