@@ -75,6 +75,69 @@ func TestBootstrapFitParametricWeibull(t *testing.T) {
 	}
 }
 
+// Mit BootstrapConfig.Risk werden pro Replicate die Risikokennzahlen des
+// refitteten Modells gebootstrapt; die Intervalle müssen endliche Breite haben.
+func TestBootstrapFitRiskMetrics(t *testing.T) {
+	data := sampleWeibull(newTestRNG(), 2.0, 3.0, 300)
+	dist, _ := fitWeibullForBootstrap(t, data)
+
+	cfg := bootstrapConfigForTest(100, BootNonParametric)
+	cfg.Risk = &RiskConfig{
+		QuantileLevels:   []float64{0.5, 0.95},
+		ConfidenceLevels: []float64{0.95},
+		Thresholds:       []float64{4},
+	}
+
+	res, err := BootstrapFit(WeibullFitter{}, dist, data, cfg)
+	if err != nil {
+		t.Fatalf("BootstrapFit: %v", err)
+	}
+	want := []string{"q:0.5", "q:0.95", "var:0.95", "es:0.95", "x:4"}
+	for _, key := range want {
+		ci, ok := res.RiskMetrics[key]
+		if !ok {
+			t.Errorf("RiskMetrics fehlt %q (vorhanden: %v)", key, res.RiskMetrics)
+			continue
+		}
+		if math.IsNaN(ci.Mean) || math.IsNaN(ci.Lo) || math.IsNaN(ci.Hi) || !(ci.Lo <= ci.Hi) {
+			t.Errorf("RiskMetrics[%q] = %+v, ungültiges Intervall", key, ci)
+		}
+	}
+}
+
+// RiskSkipES lässt die ES-Quadratur weg; VaR bleibt bootstrapped.
+func TestBootstrapFitRiskSkipES(t *testing.T) {
+	data := sampleWeibull(newTestRNG(), 2.0, 3.0, 200)
+	dist, _ := fitWeibullForBootstrap(t, data)
+
+	cfg := bootstrapConfigForTest(50, BootNonParametric)
+	cfg.Risk = &RiskConfig{ConfidenceLevels: []float64{0.95}}
+	cfg.RiskSkipES = true
+
+	res, err := BootstrapFit(WeibullFitter{}, dist, data, cfg)
+	if err != nil {
+		t.Fatalf("BootstrapFit: %v", err)
+	}
+	if _, ok := res.RiskMetrics["es:0.95"]; ok {
+		t.Error("es:0.95 vorhanden trotz RiskSkipES")
+	}
+	if _, ok := res.RiskMetrics["var:0.95"]; !ok {
+		t.Error("var:0.95 fehlt")
+	}
+}
+
+// Ungültige RiskConfig-Werte müssen vor den Replicates als Fehler zurückkommen.
+func TestBootstrapFitRiskInvalidConfig(t *testing.T) {
+	data := sampleWeibull(newTestRNG(), 2.0, 3.0, 100)
+	dist, _ := fitWeibullForBootstrap(t, data)
+
+	cfg := bootstrapConfigForTest(10, BootNonParametric)
+	cfg.Risk = &RiskConfig{QuantileLevels: []float64{1.5}}
+	if _, err := BootstrapFit(WeibullFitter{}, dist, data, cfg); err == nil {
+		t.Fatal("erwarteter Fehler bei ungültigem Quantilniveau")
+	}
+}
+
 // Fester Seed muss identische Ergebnisse liefern (Reproduzierbarkeit).
 func TestBootstrapFitDeterministicWithSeed(t *testing.T) {
 	data := sampleNormal(newTestRNG(), 5, 2, 200)
@@ -126,6 +189,7 @@ func TestBootstrapFitRejectsInvalidConfig(t *testing.T) {
 		{B: 10, Method: BootNonParametric, Level: 0, Seed: 1},
 		{B: 10, Method: BootNonParametric, Level: 1, Seed: 1},
 		{B: 10, Method: BootstrapMethod(99), Level: 0.95, Seed: 1},
+		{B: MaxBootstrapReplicates + 1, Method: BootNonParametric, Level: 0.95, Seed: 1},
 	}
 	for i, cfg := range cases {
 		if _, err := BootstrapFit(WeibullFitter{}, dist, data, cfg); err == nil {

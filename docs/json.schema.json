@@ -127,7 +127,13 @@
         "kurtosis": { "$ref": "#/$defs/nullableNumber" },
         "ties": { "type": "integer", "minimum": 0, "description": "Anzahl der Werte, die ein bereits aufgetretenes Duplikat sind (n minus Anzahl verschiedener Werte; exakte Float-Gleichheit)." },
         "tie_rate": { "$ref": "#/$defs/nullableNumber", "description": "ties / n; null bei n = 0." },
-        "max_tie_run": { "type": "integer", "minimum": 0, "description": "Länge des längsten Laufs gleicher Werte; der ECDF-Sprung MaxTieRun/n." }
+        "max_tie_run": { "type": "integer", "minimum": 0, "description": "Länge des längsten Laufs gleicher Werte; der ECDF-Sprung MaxTieRun/n." },
+        "max_tie_rate": { "$ref": "#/$defs/nullableNumber", "description": "max_tie_run / n; null bei n = 0." },
+        "resolution": { "$ref": "#/$defs/nullableNumber", "description": "Geschätzte Mess-/Rundungsauflösung (Gitterweite); null, wenn kein Gitter detektiert wurde." },
+        "levels": { "type": "integer", "minimum": 0, "description": "Anzahl belegter Gitterpositionen (verschiedene Werte)." },
+        "expected_ties": { "$ref": "#/$defs/nullableNumber", "description": "Erwartete Tie-Zahl unter dem Besetzungsmodell der Level-Verteilung; null, wenn nicht schätzbar (kein Gitter oder zu wenige Beobachtungen pro Level)." },
+        "heap_ratio": { "$ref": "#/$defs/nullableNumber", "description": "Maximum aus beobachteter und lokal geglätteter Level-Besetzung; Werte >= 2 deuten auf Punktmassen jenseits der Rundung hin; null ohne Gitter." },
+        "heap_value": { "$ref": "#/$defs/nullableNumber", "description": "Gitterposition mit dem höchsten heap_ratio; null ohne Gitter." }
       }
     },
     "models": {
@@ -262,6 +268,11 @@
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/metricCI" },
           "description": "Schluessel: aic, bic, ks, rmse."
+        },
+        "risk_metrics": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/metricCI" },
+          "description": "Perzentil-Intervalle der Risiko-Kennzahlen des refitteten Modells; Schluessel q:<p> (Quantil), var:<alpha> und es:<alpha> (obere Tail), x:<t> (P(X > t)). Nur vorhanden bei -risk-bootstrap; es-Schluessel fehlen bei -risk-bootstrap-es=false."
         }
       }
     },

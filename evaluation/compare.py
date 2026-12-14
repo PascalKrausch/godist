@@ -114,19 +114,26 @@ def run_go(binary, path, column, extra_args=()):
         ) from exc
 
 
-def cdf_rmse(data, cdf):
-    """RMSE zwischen empirischer und angepasster CDF."""
+def cdf_rmse(data, cdf, cdf_left=None):
+    """RMSE zwischen empirischer und angepasster CDF, Sprungmitten pro Tie-Gruppe.
+
+    Gleiche Werte bilden eine Gruppe [i, j) mit ECDF-Mitte (i+j)/(2n) und
+    Modell-Mitte (F(x-)+F(x))/2; für stetige Werte ist das (i+0.5)/n.
+    """
     x = np.sort(data)
     n = len(x)
+    if cdf_left is None:
+        cdf_left = cdf
 
-    # Mittelpunkte der Sprünge der empirischen CDF
-    empirical = (np.arange(n) + 0.5) / n
-    theoretical = cdf(x)
-
-    if not np.all(np.isfinite(theoretical)):
+    vals, starts, counts = np.unique(x, return_index=True, return_counts=True)
+    right = np.asarray(cdf(vals), dtype=float)
+    left = np.asarray(cdf_left(vals), dtype=float)
+    if not (np.all(np.isfinite(right)) and np.all(np.isfinite(left))):
         return float("nan")
 
-    return float(np.sqrt(np.mean((empirical - theoretical) ** 2)))
+    ecdf_mid = (starts + starts + counts) / (2 * n)
+    model_mid = (left + right) / 2
+    return float(np.sqrt(np.sum(counts * (model_mid - ecdf_mid) ** 2) / n))
 
 
 DESCRIPTIVE_KEYS = [
@@ -306,7 +313,7 @@ def fit_scipy_zi(name, data):
         "aic": float(2 * k - 2 * loglik),
         "bic": float(k * math.log(n) - 2 * loglik),
         "ks": ks_grouped(data, cdf, cdf_left),
-        "rmse": cdf_rmse(data, cdf),
+        "rmse": cdf_rmse(data, cdf, cdf_left),
         "n": n,
         "k": k,
         "degenerate": bool(base.get("degenerate")),

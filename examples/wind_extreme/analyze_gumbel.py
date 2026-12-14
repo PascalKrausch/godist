@@ -1,6 +1,7 @@
 """Gumbel-Anpassung der jährlichen Windböen-Maxima je Standort über die distfit-CLI.
 
-Die Eingabedateien (*_maxima.json) werden von download.py erzeugt.
+Pro Standort werden Lage/Skala geschätzt und die Return Levels für T = 10, 50 und 100 Jahre
+über `-return-periods` berechnet. Die Eingabedateien (*_maxima.json) werden von download.py erzeugt.
 Die Binary kommt aus der Umgebungsvariable DISTFIT_BIN, andernfalls wird sie aus dem Repo gebaut.
 """
 
@@ -19,6 +20,7 @@ from distfit_client import run_distfit  # noqa: E402
 MODEL = "gumbel"
 COLUMN = "max_wind_gust"
 SUFFIX = "_maxima.json"
+RETURN_PERIODS = [10, 50, 100]
 
 
 def build_distfit(tmpdir: str) -> str:
@@ -31,34 +33,15 @@ def location_name(path: Path) -> str:
     return path.name.removesuffix(SUFFIX).replace("_", " ")
 
 
-def pearson(x: list, y: list) -> float:
-    n = len(x)
-    mean_x, mean_y = sum(x) / n, sum(y) / n
-    cov = sum((a - mean_x) * (b - mean_y) for a, b in zip(x, y))
-    var_x = sum((a - mean_x) ** 2 for a in x)
-    var_y = sum((b - mean_y) ** 2 for b in y)
-    return cov / (var_x * var_y) ** 0.5 if var_x and var_y else float("nan")
+WIDTHS = [22, 8, 8] + [8] * len(RETURN_PERIODS) + [4]
 
 
-def scale(value: float, lo: float, hi: float, steps: int) -> int:
-    if hi == lo:
-        return 0
-    return round((value - lo) / (hi - lo) * steps)
+def row(cells: list) -> str:
+    return "│ " + " │ ".join(cells) + " │"
 
 
-def plot_scatter(x: list, y: list, width: int = 60, height: int = 20) -> None:
-    grid = [[" "] * width for _ in range(height)]
-    for xi, yi in zip(x, y):
-        col = scale(xi, min(x), max(x), width - 1)
-        row = height - 1 - scale(yi, min(y), max(y), height - 1)
-        grid[row][col] = "●"
-
-    print("\nStreudiagramm Skala (β, y) gegen Lage (μ, x):")
-    print(f"{max(y):8.2f} ┤")
-    for line in grid:
-        print("         │" + "".join(line))
-    print(f"{min(y):8.2f} └" + "─" * width)
-    print(f"          {min(x):<10.2f}{'':>{width - 20}}{max(x):>10.2f}")
+def border(left: str, mid: str, right: str) -> str:
+    return left + mid.join("─" * (w + 2) for w in WIDTHS) + right
 
 
 def main() -> None:
@@ -70,16 +53,21 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         binary = os.environ.get("DISTFIT_BIN") or build_distfit(tmp)
 
-        print("\nGumbel-Parameter der Jahresmaxima pro Standort (Windböen, km/h):")
-        print("┌────────────────────────┬──────────┬──────────┬──────────┬──────────┬──────────┬──────┐")
-        print("│ Standort               │ Lage (μ) │ Skala (β)│ AIC      │ KS       │ RMSE     │ n    │")
-        print("├────────────────────────┼──────────┼──────────┼──────────┼──────────┼──────────┼──────┤")
+        periods_arg = ",".join(str(t) for t in RETURN_PERIODS)
+        headers = ["Standort", "Lage (μ)", "Skala β"] + [f"RL T={t}" for t in RETURN_PERIODS] + ["n"]
 
-        mus, betas = [], []
+        print("\nGumbel-Parameter und Return Levels der Jahresmaxima pro Standort (Windböen, km/h):")
+        print(border("┌", "┬", "┐"))
+        print(row([f"{h:<{w}}" for h, w in zip(headers, WIDTHS)]))
+        print(border("├", "┼", "┤"))
+
         for path in files:
             name = location_name(path)
             try:
-                report = run_distfit(binary, [f"-file={path}", f"-column={COLUMN}", f"-include={MODEL}", "-format=json"])
+                report = run_distfit(binary, [
+                    f"-file={path}", f"-column={COLUMN}", f"-include={MODEL}",
+                    f"-return-periods={periods_arg}", "-format=json",
+                ])
                 fit = next((m for m in report.models if m.name.lower() == MODEL), None)
                 if fit is None:
                     raise RuntimeError("kein Gumbel-Ergebnis")
@@ -87,18 +75,20 @@ def main() -> None:
                 print(f"│ {name:<22} │ Fehler: {err}")
                 continue
 
-            mu, beta = fit.params["mu"], fit.params["beta"]
-            print(f"│ {name:<22} │ {mu:8.4f} │ {beta:8.4f} │ {fit.aic:8.2f} │ {fit.ks_statistic:8.4f} │ "
-                  f"{fit.rmse:8.4f} │ {report.sample_size:4d} │")
-            mus.append(mu)
-            betas.append(beta)
+            levels = {int(rl["period"]): rl["level"] for rl in fit.return_levels or []}
+            level_cells = [
+                f"{levels[t]:>8.2f}" if levels.get(t) is not None else f"{'–':>8}" for t in RETURN_PERIODS
+            ]
+            cells = [
+                f"{name:<22}",
+                f"{fit.params['mu']:>8.4f}",
+                f"{fit.params['beta']:>8.4f}",
+                *level_cells,
+                f"{report.sample_size:>4d}",
+            ]
+            print(row(cells))
 
-        print("└────────────────────────┴──────────┴──────────┴──────────┴──────────┴──────────┴──────┘")
-
-    if len(mus) >= 2:
-        r = pearson(mus, betas)
-        print(f"\nPearson-Korrelation Lage/Skala (n={len(mus)}): {r:.4f}")
-        plot_scatter(mus, betas)
+        print(border("└", "┴", "┘"))
     print()
 
 

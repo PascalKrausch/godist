@@ -13,8 +13,12 @@ examples/wind/*
 examples/wind_extreme/*
 !examples/wind_extreme/download.py
 !examples/wind_extreme/analyze_gumbel.py
+!examples/wind_extreme/README.md
 
 testdata/seed
+testdata/air
+testdata/forestfires
+
 
 
 

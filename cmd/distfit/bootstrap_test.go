@@ -143,6 +143,78 @@ func TestRunBootstrapBestOnlyWithAll(t *testing.T) {
 	}
 }
 
+// -risk-bootstrap ergänzt die Bootstrap-Objekte um risk_metrics mit den
+// konfigurierten Risiko-Niveaus.
+func TestRunRiskBootstrapJSONReport(t *testing.T) {
+	code, stdout, stderr := runCLI(t,
+		"-file="+wineCSV, "-column=density",
+		"-include=weibull,gamma", "-all", "-format=json",
+		"-bootstrap=10", "-bootstrap-model=all", "-bootstrap-seed=1",
+		"-risk", "-risk-bootstrap", "-risk-quantiles=0.5,0.95", "-risk-confidence=0.95")
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, stderr)
+	}
+	var report struct {
+		Models []struct {
+			Bootstrap *struct {
+				RiskMetrics map[string]struct {
+					Mean float64 `json:"mean"`
+					Lo   float64 `json:"lo"`
+					Hi   float64 `json:"hi"`
+				} `json:"risk_metrics"`
+			} `json:"bootstrap"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("stdout is not valid JSON: %v", err)
+	}
+	for _, m := range report.Models {
+		if m.Bootstrap == nil || m.Bootstrap.RiskMetrics == nil {
+			t.Fatalf("model missing bootstrap.risk_metrics")
+		}
+		for _, key := range []string{"q:0.5", "q:0.95", "var:0.95", "es:0.95"} {
+			ci, ok := m.Bootstrap.RiskMetrics[key]
+			if !ok {
+				t.Errorf("risk_metrics fehlt %q (vorhanden: %v)", key, m.Bootstrap.RiskMetrics)
+				continue
+			}
+			if !(ci.Lo <= ci.Hi) {
+				t.Errorf("risk_metrics[%q] = %+v, ungültiges Intervall", key, ci)
+			}
+		}
+	}
+}
+
+// -risk-bootstrap-es=false lässt die ES-Quadratur in den Replicates weg.
+func TestRunRiskBootstrapNoES(t *testing.T) {
+	code, stdout, stderr := runCLI(t,
+		"-file="+wineCSV, "-column=density",
+		"-include=weibull", "-format=json",
+		"-bootstrap=5", "-bootstrap-seed=1",
+		"-risk", "-risk-bootstrap", "-risk-bootstrap-es=false",
+		"-risk-quantiles=", "-risk-confidence=0.95")
+	if code != 0 {
+		t.Fatalf("exit = %d, stderr = %s", code, stderr)
+	}
+	var report struct {
+		Models []struct {
+			Bootstrap *struct {
+				RiskMetrics map[string]json.RawMessage `json:"risk_metrics"`
+			} `json:"bootstrap"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("stdout is not valid JSON: %v", err)
+	}
+	rm := report.Models[0].Bootstrap.RiskMetrics
+	if _, ok := rm["es:0.95"]; ok {
+		t.Error("es:0.95 vorhanden trotz -risk-bootstrap-es=false")
+	}
+	if _, ok := rm["var:0.95"]; !ok {
+		t.Error("var:0.95 fehlt")
+	}
+}
+
 func TestRunBootstrapFlagValidation(t *testing.T) {
 	path := writeFile(t, "d.txt", "1.5\n2.5\n3.1\n4.2\n2.2\n3.3\n2.8\n")
 	tests := []struct {
@@ -156,6 +228,9 @@ func TestRunBootstrapFlagValidation(t *testing.T) {
 		{"bad model", []string{"-file=" + path, "-bootstrap=5", "-bootstrap-model=some"}, "bootstrap-model"},
 		{"method without B", []string{"-file=" + path, "-bootstrap-method=parametric"}, "erfordert -bootstrap"},
 		{"seed without B", []string{"-file=" + path, "-bootstrap-seed=9"}, "erfordert -bootstrap"},
+		{"risk-bootstrap without risk", []string{"-file=" + path, "-bootstrap=5", "-risk-bootstrap"}, "erfordert -risk"},
+		{"risk-bootstrap without B", []string{"-file=" + path, "-risk", "-risk-bootstrap"}, "erfordert -bootstrap"},
+		{"risk-bootstrap-es without risk-bootstrap", []string{"-file=" + path, "-risk", "-risk-bootstrap-es=false"}, "erfordert -risk-bootstrap"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

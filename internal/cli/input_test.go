@@ -286,17 +286,117 @@ func TestReadDatasetNestedJSON(t *testing.T) {
 }
 
 func TestReadDatasetNestedJSONMultipleArrays(t *testing.T) {
-	// Test mit mehreren numerischen Arrays - sollte das Array des alphabetisch ersten Schlüssels finden.
-	// Mehrfach lesen, weil Map-Iteration in Go zufällig ist.
+	// Mehrere Datenarrays ohne -column müssen fehlschlagen und die Pfade nennen.
 	path := writeTempFile(t, "d.json", `{"a":[1,2],"b":[3,4]}`)
-	for i := 0; i < 50; i++ {
-		ds, err := ReadDataset(path, ReadOptions{Column: ""})
-		if err != nil {
-			t.Fatal(err)
+	_, err := ReadDataset(path, ReadOptions{Column: ""})
+	if err == nil || !strings.Contains(err.Error(), "-column") {
+		t.Fatalf("err = %v, want hint to use -column", err)
+	}
+	for _, want := range []string{"a", "b"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want path %q mentioned", err, want)
 		}
-		if want := []float64{1, 2}; !reflect.DeepEqual(ds.Values, want) {
-			t.Fatalf("Durchlauf %d: Values = %v, want %v", i, ds.Values, want)
+	}
+}
+
+func TestReadDatasetNestedJSONSelectArrayByPath(t *testing.T) {
+	path := writeTempFile(t, "d.json", `{"a":[1,2],"b":[3,4]}`)
+	ds, err := ReadDataset(path, ReadOptions{Column: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{3, 4}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+	if ds.Column != "b" {
+		t.Errorf("Column = %q, want b", ds.Column)
+	}
+}
+
+func TestReadDatasetNestedJSONSelectNestedPath(t *testing.T) {
+	path := writeTempFile(t, "d.json", `{"outer":{"inner":{"vals":[5,6]}},"other":[9]}`)
+	_, err := ReadDataset(path, ReadOptions{Column: ""})
+	if err == nil {
+		t.Fatal("expected error for multiple arrays")
+	}
+	ds, err := ReadDataset(path, ReadOptions{Column: "outer.inner.vals"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{5, 6}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+}
+
+func TestReadDatasetJSONObjectArray(t *testing.T) {
+	// Array von Objekten innerhalb eines Objekts wird gefunden.
+	path := writeTempFile(t, "d.json", `{"data":[{"x":1},{"x":2},{"x":3}]}`)
+	ds, err := ReadDataset(path, ReadOptions{Column: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1, 2, 3}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+}
+
+func TestReadDatasetJSONObjectArraySelectField(t *testing.T) {
+	// "pfad.feld" wählt ein Feld innerhalb des Objekt-Arrays.
+	path := writeTempFile(t, "d.json", `{"data":[{"temp":1,"druck":10},{"temp":2,"druck":20}]}`)
+	ds, err := ReadDataset(path, ReadOptions{Column: "data.temp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1, 2}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+	if ds.Column != "temp" {
+		t.Errorf("Column = %q, want temp", ds.Column)
+	}
+}
+
+func TestReadDatasetJSONArrayOfNestedArrays(t *testing.T) {
+	// Verschachtelte Arrays werden eineflach gelesen.
+	path := writeTempFile(t, "d.json", `[[1,2],[3,4]]`)
+	ds, err := ReadDataset(path, ReadOptions{Column: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []float64{1, 2, 3, 4}; !reflect.DeepEqual(ds.Values, want) {
+		t.Fatalf("Values = %v, want %v", ds.Values, want)
+	}
+}
+
+func TestReadDatasetJSONTrailingData(t *testing.T) {
+	for _, content := range []string{"[1,2] garbage", "[1,2] [3,4]", `{"a":[1]} {"b":[2]}`} {
+		path := writeTempFile(t, "d.json", content)
+		if _, err := ReadDataset(path, ReadOptions{}); err == nil {
+			t.Fatalf("expected error for trailing data in %q", content)
 		}
+	}
+}
+
+func TestReadDatasetJSONPrimitiveIsError(t *testing.T) {
+	for _, content := range []string{"42", `"foo"`, "null", "true"} {
+		path := writeTempFile(t, "d.json", content)
+		if _, err := ReadDataset(path, ReadOptions{}); err == nil {
+			t.Fatalf("expected error for JSON primitive %q", content)
+		}
+	}
+}
+
+func TestReadDatasetJSONColumnOnNumbersArray(t *testing.T) {
+	path := writeTempFile(t, "d.json", `[1,2,3]`)
+	if _, err := ReadDataset(path, ReadOptions{Column: "x"}); err == nil {
+		t.Fatal("expected error for -column on JSON numbers array")
+	}
+}
+
+func TestReadDatasetJSONUnknownPathListsCandidates(t *testing.T) {
+	path := writeTempFile(t, "d.json", `{"data":[1,2]}`)
+	_, err := ReadDataset(path, ReadOptions{Column: "zzz"})
+	if err == nil || !strings.Contains(err.Error(), "data") {
+		t.Fatalf("err = %v, want available path mentioned", err)
 	}
 }
 

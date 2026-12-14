@@ -153,6 +153,28 @@ func TestZeroInflatedKSRespectsPointMassJump(t *testing.T) {
 	}
 }
 
+func TestZeroInflatedRMSEUsesJumpMidpointForTies(t *testing.T) {
+	// Modell: PZero = 0.5, Basis Exp(1). Die Daten sind die exakten Quantile dieses Modells,
+	// daher muss der RMSE (Sprungmitte pro Nullen-Gruppe, Hazen-Mitte für Positive) ~0 sein.
+	const half = 500
+	data := make([]float64, 0, 2*half)
+	for i := 0; i < half; i++ {
+		data = append(data, 0)
+	}
+	for k := 0; k < half; k++ {
+		p := (float64(k) + 0.5) / half
+		data = append(data, -math.Log(1-p))
+	}
+	dist := ZeroInflated{Base: Exponential{Lambda: 1}, PZero: 0.5}
+	metrics, err := EvaluateFit(dist, data)
+	if err != nil {
+		t.Fatalf("EvaluateFit() error = %v", err)
+	}
+	if metrics.RMSE > 1e-9 {
+		t.Errorf("RMSE = %v, want ~0 (Tie-Gruppe darf nicht über das Sprungintervall verschmiert werden)", metrics.RMSE)
+	}
+}
+
 func TestSelectAllModelsZeroInflatedPolicyOnlyRanksZIModels(t *testing.T) {
 	data := []float64{0, 0, 0, 1, 2, 3, 4, 5, 6, 7}
 

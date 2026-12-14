@@ -18,8 +18,10 @@ import (
 
 // ReadOptions steuert, wie eine Datendatei gelesen wird.
 type ReadOptions struct {
-	// Column ist ein Spaltenname oder ein 0-basierter Index (nur CSV).
-	// Ist Column leer, wird die einzige numerische Spalte verwendet; gibt es mehrere, schlägt das Einlesen fehl.
+	// Column ist eine Spaltenname, ein 0-basierter Index (nur CSV) oder ein
+	// JSON-Pfad/Feldname (z. B. "hourly.wind_speed_10m" oder "data.temperatur").
+	// Ist Column leer, wird die einzige numerische Spalte bzw. das einzige
+	// Datenarray verwendet; gibt es mehrere, schlägt das Einlesen fehl.
 	Column string
 	// Delimiter ist das CSV-Feldtrennzeichen: "" oder "auto" erkennt es aus den
 	// Daten (Standard); explizit: ";", ",", "tab" oder "|".
@@ -157,73 +159,211 @@ func readJSON(path string, column string) (Dataset, error) {
 
 	decoder := json.NewDecoder(file)
 	decoder.UseNumber()
-	var items []any
-	if err := decoder.Decode(&items); err != nil {
-		// Wenn kein Array, versuche es als Objekt zu parsen und nach numerischen Arrays zu suchen
-		file.Seek(0, 0)
-		var obj map[string]any
-		if err := decoder.Decode(&obj); err != nil {
-			return Dataset{}, fmt.Errorf("ungültiges JSON: %w", err)
-		}
-		items = extractNumericArrays(obj)
-		if len(items) == 0 {
-			return Dataset{}, fmt.Errorf("kein numerisches Array im JSON gefunden")
-		}
+	var raw any
+	if err := decoder.Decode(&raw); err != nil {
+		return Dataset{}, fmt.Errorf("ungültiges JSON: %w", err)
+	}
+	// Nach dem ersten Wert darf nichts mehr folgen.
+	var extra any
+	switch err := decoder.Decode(&extra); {
+	case err == io.EOF:
+	case err == nil:
+		return Dataset{}, fmt.Errorf("zusätzliche Daten nach dem JSON-Wert")
+	default:
+		return Dataset{}, fmt.Errorf("ungültiges JSON: %w", err)
 	}
 
-	// Prüfen, ob es ein Array von Objekten ist
-	if isArrayOfObjects(items) {
-		return readJSONArrayOfObjects(items, column)
-	}
+	return datasetFromJSON(raw, column)
+}
 
-	// Bisheriges Verhalten: Array von Zahlen
+// datasetFromJSON erzeugt den Datensatz aus einem dekodierten JSON-Wert.
+// Ein Top-Level-Array wird direkt verwendet, ein Objekt wird rekursiv nach
+// Datenarrays durchsucht.
+func datasetFromJSON(raw any, column string) (Dataset, error) {
+	switch val := raw.(type) {
+	case []any:
+		return datasetFromJSONArray(val, column)
+	case map[string]any:
+		return datasetFromJSONObject(val, column)
+	default:
+		return Dataset{}, fmt.Errorf("JSON muss ein Array oder Objekt sein")
+	}
+}
+
+// datasetFromJSONArray liest ein Top-Level-JSON-Array. Arrays von Objekten
+// werden über das Feld column (oder per Auto-Detection) gelesen, alles andere
+// Element für Element auf Zahlen geprüft.
+func datasetFromJSONArray(items []any, column string) (Dataset, error) {
+	flat := flattenJSONArray(items)
+	if isArrayOfObjects(flat) {
+		return readJSONArrayOfObjects(flat, column)
+	}
+	if column != "" {
+		return Dataset{}, fmt.Errorf("-column wird nur für JSON-Arrays von Objekten unterstützt")
+	}
+	return readJSONNumbers(flat), nil
+}
+
+// readJSONNumbers übernimmt die numerischen Elemente eines JSON-Arrays und
+// verwirft alle anderen Werte.
+func readJSONNumbers(items []any) Dataset {
 	var ds Dataset
 	for i, item := range items {
 		location := fmt.Sprintf("Element %d", i+1)
-		switch v := item.(type) {
-		case json.Number:
+		if v, ok := item.(json.Number); ok {
 			if value, reason := parseCell(v.String(), "."); reason != "" {
 				ds.discard(location, v.String(), reason)
 			} else {
 				ds.Values = append(ds.Values, value)
 			}
-		default:
-			ds.discard(location, fmt.Sprint(v), "kein Zahlenwert")
+		} else {
+			ds.discard(location, fmt.Sprint(item), "kein Zahlenwert")
 		}
+	}
+	return ds
+}
+
+// datasetFromJSONObject sucht in einem JSON-Objekt rekursiv nach Datenarrays.
+// Ohne column muss genau ein Kandidat existieren, sonst muss mit column ein
+// Pfad gewählt werden.
+func datasetFromJSONObject(obj map[string]any, column string) (Dataset, error) {
+	candidates := findJSONCandidates(obj)
+
+	if column != "" {
+		cand, field, err := selectJSONCandidate(candidates, column)
+		if err != nil {
+			return Dataset{}, err
+		}
+		return datasetFromCandidate(cand, field)
+	}
+
+	if len(candidates) == 0 {
+		return Dataset{}, fmt.Errorf("kein numerisches Array im JSON gefunden")
+	}
+	if len(candidates) > 1 {
+		return Dataset{}, fmt.Errorf("mehrere Datenarrays gefunden (%s); bitte mit -column einen Pfad wählen", jsonCandidatePaths(candidates))
+	}
+	return datasetFromCandidate(candidates[0], "")
+}
+
+type jsonCandidateKind int
+
+const (
+	jsonCandidateNumbers jsonCandidateKind = iota
+	jsonCandidateObjects
+)
+
+// jsonCandidate ist ein im JSON-Objekt gefundenes Datenarray samt Pfad.
+type jsonCandidate struct {
+	path  string
+	items []any
+	kind  jsonCandidateKind
+}
+
+// findJSONCandidates durchsucht ein JSON-Objekt rekursiv nach Zahlenarrays und
+// Arrays von Objekten. Der Pfad nutzt "." als Trennzeichen (z. B.
+// "hourly.wind_speed_10m").
+func findJSONCandidates(obj map[string]any) []jsonCandidate {
+	var out []jsonCandidate
+	var walk func(v any, path string)
+	walk = func(v any, path string) {
+		switch val := v.(type) {
+		case map[string]any:
+			// Schlüssel sortiert durchsuchen, damit die Reihenfolge deterministisch ist
+			keys := make([]string, 0, len(val))
+			for key := range val {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				walk(val[key], joinJSONPath(path, key))
+			}
+		case []any:
+			flat := flattenJSONArray(val)
+			switch {
+			case isNumericArray(flat):
+				out = append(out, jsonCandidate{path: path, items: flat, kind: jsonCandidateNumbers})
+			case isArrayOfObjects(flat):
+				out = append(out, jsonCandidate{path: path, items: flat, kind: jsonCandidateObjects})
+			default:
+				for i, item := range flat {
+					walk(item, fmt.Sprintf("%s[%d]", path, i))
+				}
+			}
+		}
+	}
+	walk(obj, "")
+	return out
+}
+
+// selectJSONCandidate wählt den Kandidaten, dessen Pfad zu column passt.
+// Die Form "pfad.feld" wählt zusätzlich ein Feld innerhalb eines Arrays von
+// Objekten.
+func selectJSONCandidate(candidates []jsonCandidate, column string) (jsonCandidate, string, error) {
+	for _, c := range candidates {
+		if c.path == column {
+			return c, "", nil
+		}
+	}
+	if i := strings.LastIndexByte(column, '.'); i > 0 {
+		path, field := column[:i], column[i+1:]
+		for _, c := range candidates {
+			if c.path == path {
+				return c, field, nil
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return jsonCandidate{}, "", fmt.Errorf("kein Datenarray im JSON gefunden")
+	}
+	return jsonCandidate{}, "", fmt.Errorf("Datenarray %q nicht gefunden. Verfügbare Pfade: %s", column, jsonCandidatePaths(candidates))
+}
+
+// datasetFromCandidate erzeugt den Datensatz aus einem gefundenen Kandidaten.
+// field ist nur für Arrays von Objekten zulässig.
+func datasetFromCandidate(c jsonCandidate, field string) (Dataset, error) {
+	if c.kind == jsonCandidateObjects {
+		return readJSONArrayOfObjects(c.items, field)
+	}
+	if field != "" {
+		return Dataset{}, fmt.Errorf("Feld %q nur für JSON-Arrays von Objekten möglich", field)
+	}
+	ds := readJSONNumbers(c.items)
+	if c.path != "" {
+		ds.Column = c.path
 	}
 	return ds, nil
 }
 
-// extractNumericArrays durchsucht ein JSON-Objekt rekursiv nach Arrays mit numerischen Werten
-// und gibt das erste gefundene numerische Array zurück
-func extractNumericArrays(v any) []any {
-	switch val := v.(type) {
-	case []any:
-		// Prüfe, ob dies ein numerisches Array ist
-		if isNumericArray(val) {
-			return val
-		}
-		// Rekursiv nach Arrays suchen
-		for _, item := range val {
-			if result := extractNumericArrays(item); len(result) > 0 {
-				return result
-			}
-		}
-	case map[string]any:
-		// Schlüssel sortiert durchsuchen, damit das gewählte Array nicht zufällig ist
-		keys := make([]string, 0, len(val))
-		for key := range val {
-			keys = append(keys, key)
-		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			if result := extractNumericArrays(val[key]); len(result) > 0 {
-				return result
-			}
+// joinJSONPath verbindet ein Basis-Pfadsegment mit einem Schlüssel.
+func joinJSONPath(base, key string) string {
+	if base == "" {
+		return key
+	}
+	return base + "." + key
+}
+
+// jsonCandidatePaths listet die Pfade aller Kandidaten auf.
+func jsonCandidatePaths(candidates []jsonCandidate) string {
+	paths := make([]string, len(candidates))
+	for i, c := range candidates {
+		paths[i] = c.path
+	}
+	return strings.Join(paths, ", ")
+}
+
+// flattenJSONArray macht aus ineinander verschachtelten JSON-Arrays eine
+// flache Liste. Objekte und andere Werte bleiben unverändert.
+func flattenJSONArray(items []any) []any {
+	var out []any
+	for _, item := range items {
+		if sub, ok := item.([]any); ok {
+			out = append(out, flattenJSONArray(sub)...)
+		} else {
+			out = append(out, item)
 		}
 	}
-
-	return nil
+	return out
 }
 
 // isNumericArray prüft, ob ein Array nur Zahlen enthält
@@ -274,13 +414,6 @@ func readJSONArrayOfObjects(items []any, column string) (Dataset, error) {
 			case json.Number:
 				if num, reason := parseCell(v.String(), "."); reason != "" {
 					ds.discard(location, v.String(), reason)
-				} else {
-					ds.Values = append(ds.Values, num)
-				}
-			case float64:
-				// JSON-Decoder wandelt Zahlen manchmal zu float64
-				if num, reason := parseCell(fmt.Sprint(v), "."); reason != "" {
-					ds.discard(location, fmt.Sprint(v), reason)
 				} else {
 					ds.Values = append(ds.Values, num)
 				}
@@ -335,14 +468,10 @@ func extractNumericFields(items []any) []string {
 	return result
 }
 
-// isNumericValue prüft, ob ein Wert numerisch ist (json.Number oder float64)
+// isNumericValue prüft, ob ein Wert numerisch ist (json.Number)
 func isNumericValue(v any) bool {
-	switch v.(type) {
-	case json.Number, float64:
-		return true
-	default:
-		return false
-	}
+	_, ok := v.(json.Number)
+	return ok
 }
 
 func readCSV(path string, opts ReadOptions) (Dataset, error) {

@@ -17,7 +17,7 @@ Der verbindliche Vertrag ist [`json.schema.json`](json.schema.json) (JSON Schema
 - `schema_version` ist immer vorhanden (aktuell `1`). Neue optionale Felder sind nicht-brechend; Umbenennungen oder Entfernungen erhöhen die Version.
 - `failures` ist immer vorhanden (ggf. leeres Array).
 - `models[].akaike_weight` ist die relative Modellunterstützung `exp(-ΔAIC/2) / Σ exp(-ΔAIC/2)` innerhalb der verglichenen Modelle; die Gewichte summieren sich zu 1. Die Werte hängen von der betrachteten Kandidatenmenge ab (`-include`/`-exclude` ändern sie). Ohne `-all` ist das einzelne Modell gewichtet mit 1.
-- `models[].bootstrap` ist optional und nur vorhanden, wenn `-bootstrap > 0` für dieses Modell lief (siehe [CLI.md, Bootstrap](CLI.md#bootstrap-konfidenzintervalle)). Es enthält `method` (`nonparametric` oder `parametric`), `requested`/`replicates`/`failed` (Anzahl Wiederholungen und Ausfälle), `level` (Konfidenzniveau), `seed` (für `-bootstrap-seed`), `duration_ms`, `params` (Array aus `name`, `mean`, `lo`, `hi`) und `metrics` (`aic`, `bic`, `ks`, `rmse` als `mean`/`lo`/`hi`).
+- `models[].bootstrap` ist optional und nur vorhanden, wenn `-bootstrap > 0` für dieses Modell lief (siehe [CLI.md, Bootstrap](CLI.md#bootstrap-konfidenzintervalle)). Es enthält `method` (`nonparametric` oder `parametric`), `requested`/`replicates`/`failed` (Anzahl Wiederholungen und Ausfälle), `level` (Konfidenzniveau), `seed` (für `-bootstrap-seed`), `duration_ms`, `params` (Array aus `name`, `mean`, `lo`, `hi`) und `metrics` (`aic`, `bic`, `ks`, `rmse` als `mean`/`lo`/`hi`). Optional `risk_metrics` (nur mit `-risk-bootstrap`, erfordert `-risk`): Map aus `mean`/`lo`/`hi` mit Schlüsseln `q:<p>` (Quantil), `var:<α>` und `es:<α>` (VaR/Expected Shortfall der oberen Tail), `x:<t>` (`P(X > t)`); die `es:`-Schlüssel fehlen bei `-risk-bootstrap-es=false`.
 - `models[].cv` ist optional und nur vorhanden, wenn `-cv > 0` für dieses Modell lief (siehe [CLI.md, Cross-Validation](CLI.md#cross-validation-out-of-sample-log-score)). Es enthält `folds`, `repeats`, `requested` (= folds × repeats), `scored`/`failed`/`out_of_support` (bewertete, fehlgeschlagene und Trägerverletzungen), `seed` (für `-cv-seed`), optional `mean_log_score`/`sd_log_score` (mittlerer prädiktiver Log-Score über die bewerteten Folds, höher ist besser; fehlen, wenn kein Fold bewertbar war) und `duration_ms`.
 - `models[].risk` ist optional und nur vorhanden, wenn `-risk` gesetzt war. Es enthält `quantiles` (Array aus `p`, `value`, `empirical`; `value` ist `null` bei nicht endlichem Quantil, `empirical` das Typ-7-Stichprobenquantil), `var_es` (Array aus `confidence`, `var`, `expected_shortfall`, `es_status` mit `ok`/`infinite`/`unavailable`, `empirical_exceedance` = Anteil der Beobachtungen über VaR, In-sample-Backtest mit Soll `1−α`) und `exceedances` (Array aus `threshold`, `probability` = `P(X > t)`, `empirical` = beobachteter Überschreitungsanteil). VaR/ES beziehen sich auf die obere Tail: `VaR_α = Q(α)`, `ES_α = (1/(1−α))·∫_α^1 Q(u)du`. Die `empirical`-Felder sind `null`, wenn die Kennzahlen ohne Daten berechnet wurden (z. B. Bibliotheksnutzung von `ComputeRisk`); die CLI liefert sie immer. Siehe [CLI.md, Risikomaße](CLI.md#quantil--und-risikomaße--risk).
 - `dip_test` ist optional und nur vorhanden, wenn `-dip` gesetzt war. Es enthält `dip` (Dip-Statistik, 0 bis 0.25), `p_value` (Monte-Carlo-p-Wert gegen Unimodalität), `simulations` und `seed` (für `-dip-seed`). Siehe [CLI.md, Dip-Test](CLI.md#dip-test).
@@ -60,7 +60,13 @@ Der verbindliche Vertrag ist [`json.schema.json`](json.schema.json) (JSON Schema
     "kurtosis": 0.37,
     "ties": 12,
     "tie_rate": 0.012,
-    "max_tie_run": 4
+    "max_tie_run": 4,
+    "max_tie_rate": 0.004,
+    "resolution": null,
+    "levels": 988,
+    "expected_ties": null,
+    "heap_ratio": null,
+    "heap_value": null
   },
   "models": [
     {
@@ -146,6 +152,9 @@ type BootstrapResult struct {
     DurationMs float64               `json:"duration_ms,omitempty"`
     Params     []ParameterCI         `json:"params"`
     Metrics    map[string]MetricCI   `json:"metrics"`
+    // Optional; nil ohne -risk-bootstrap. Schluessel: q:<p>, var:<alpha>,
+    // es:<alpha>, x:<t> (Niveaus wie in models[].risk).
+    RiskMetrics map[string]MetricCI  `json:"risk_metrics,omitempty"`
 }
 
 type CVResult struct {
@@ -190,6 +199,15 @@ type Descriptive struct {
     Ties      int      `json:"ties"`
     TieRate   *float64 `json:"tie_rate"`
     MaxTieRun int      `json:"max_tie_run"`
+    // Diskretheitsdiagnose: resolution ist die geschätzte Mess-/Rundungsauflösung
+    // (null ohne Gitter), levels die Anzahl belegter Gitterpositionen,
+    // expected_ties die erwartete Tie-Zahl, heap_ratio/heap_value die stärkste
+    // Häufung über die geglättete Level-Erwartung hinaus.
+    Resolution   *float64 `json:"resolution"`
+    Levels       int      `json:"levels"`
+    ExpectedTies *float64 `json:"expected_ties"`
+    HeapRatio    *float64 `json:"heap_ratio"`
+    HeapValue    *float64 `json:"heap_value"`
 }
 
 type FitReport struct {
@@ -276,6 +294,7 @@ interface BootstrapResult {
   duration_ms?: number;
   params: { name: string; mean: number; lo: number; hi: number }[];
   metrics: Record<string, MetricCI>; // Schluessel: aic, bic, ks, rmse
+  risk_metrics?: Record<string, MetricCI>; // nur mit -risk-bootstrap; Schluessel q:<p>, var:<α>, es:<α>, x:<t>
 }
 
 interface CVResult {
@@ -326,6 +345,11 @@ interface Descriptive {
   ties: number; // Anzahl doppelter Werte
   tie_rate: number | null; // ties / n
   max_tie_run: number; // längster Lauf gleicher Werte (ECDF-Sprung = max_tie_run / n)
+  resolution: number | null; // geschätzte Mess-/Rundungsauflösung; null ohne Gitter
+  levels: number; // Anzahl belegter Gitterpositionen
+  expected_ties: number | null; // erwartete Ties unter dem Besetzungsmodell
+  heap_ratio: number | null; // max. Verhältnis beobachteter zu geglätteter Level-Besetzung
+  heap_value: number | null; // Position der stärksten Häufung
 }
 
 interface DipTest {

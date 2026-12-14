@@ -80,7 +80,8 @@ func TestCrossValidateRejectsInvalidConfig(t *testing.T) {
 		{Folds: 0, Repeats: 1, Seed: 1},
 		{Folds: 5, Repeats: 0, Seed: 1},
 		{Folds: 5, Repeats: -1, Seed: 1},
-		{Folds: 200, Repeats: 1, Seed: 1}, // n <= folds
+		{Folds: 200, Repeats: 1, Seed: 1},              // n <= folds
+		{Folds: 5, Repeats: MaxCVTasks/5 + 1, Seed: 1}, // folds*repeats > MaxCVTasks
 	}
 	for i, cfg := range cases {
 		if _, err := CrossValidate(WeibullFitter{}, data, cfg); err == nil {

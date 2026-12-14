@@ -154,6 +154,63 @@ func TestRunSampleSizePolicy(t *testing.T) {
 	}
 }
 
+// TestRunAllEmptyResultsWithDiagnostics: Schlagen alle Fits fehl (hier:
+// Gamma auf negativen Daten), dürfen Bootstrap, CV, Risiko und Return Levels
+// nicht in einen Index-Panic laufen; der Lauf endet mit Exit 1.
+func TestRunAllEmptyResultsWithDiagnostics(t *testing.T) {
+	path := writeFile(t, "neg.txt", "-1\n-2\n-3\n-4\n-5\n-6\n")
+	tests := [][]string{
+		{"-bootstrap=50"},
+		{"-bootstrap=50", "-bootstrap-model=all"},
+		{"-cv=5"},
+		{"-cv=5", "-cv-model=all"},
+		{"-risk", "-risk-model=best"},
+		{"-return-periods=10", "-return-model=best"},
+	}
+	for _, extra := range tests {
+		args := append([]string{"-file=" + path, "-all", "-distribution=gamma"}, extra...)
+		code, _, stderr := runCLI(t, args...)
+		if code != 1 {
+			t.Errorf("args %v: exit = %d, want 1 (stderr: %s)", args, code, stderr)
+		}
+	}
+}
+
+// TestRunRejectsExcessiveReplicationCounts: Die Replikat- und
+// Simulationszahlen sind nach oben begrenzt, damit Flags keine
+// unangemessene Allokation oder Laufzeit auslösen.
+func TestRunRejectsExcessiveReplicationCounts(t *testing.T) {
+	path := writeFile(t, "d.txt", "1.5\n2.5\n3.1\n4.2\n2.2\n")
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{"bootstrap", []string{"-file=" + path, "-bootstrap=200000"}},
+		{"block-bootstrap", []string{"-file=" + path, "-block-bootstrap=2000000"}},
+		{"cv", []string{"-file=" + path, "-cv=200000"}},
+		{"dip", []string{"-file=" + path, "-dip", "-dip-simulations=200000"}},
+		{"silverman", []string{"-file=" + path, "-silverman", "-silverman-simulations=200000"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, _, _ := runCLI(t, tt.args...)
+			if code != 2 {
+				t.Errorf("exit = %d, want 2", code)
+			}
+		})
+	}
+}
+
+// TestRunBlockBootstrapHugeBlockLength: -block-length weit über n ist zulässig
+// und darf weder allokieren noch hängen bleiben (eine zyklische Rotation).
+func TestRunBlockBootstrapHugeBlockLength(t *testing.T) {
+	path := writeFile(t, "d.txt", "1.5\n2.5\n3.1\n4.2\n2.2\n")
+	code, _, stderr := runCLI(t, "-file="+path, "-block-bootstrap=20", "-block-length=999999999")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, stderr)
+	}
+}
+
 func TestRunWarningsGoToStderrNotStdout(t *testing.T) {
 	path := writeFile(t, "d.txt", "1.5\nabc\n2.5\n3.1\n4.2\n2.2\n")
 	code, stdout, stderr := runCLI(t, "-file="+path, "-all", "-format=json")

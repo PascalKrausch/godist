@@ -2,6 +2,7 @@ package distribution
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"runtime"
@@ -38,6 +39,9 @@ func SilvermanTest(data []float64, modes, simulations int, seed uint64) (Silverm
 	}
 	if simulations < 1 {
 		return SilvermanTestResult{}, errors.New("simulations must be at least 1")
+	}
+	if simulations > MaxMonteCarloSimulations {
+		return SilvermanTestResult{}, fmt.Errorf("simulations=%d überschreitet das Maximum von %d", simulations, MaxMonteCarloSimulations)
 	}
 
 	// Nur endliche Werte übernehmen und sortieren.

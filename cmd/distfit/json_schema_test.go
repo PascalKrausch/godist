@@ -62,6 +62,7 @@ func TestCLIJSONOutputMatchesSchema(t *testing.T) {
 		{"with Silverman test", []string{"-file=" + wineCSV, "-column=density", "-include=weibull,gamma", "-all", "-format=json", "-silverman", "-silverman-simulations=8", "-silverman-seed=1"}},
 		{"with cross-validation", []string{"-file=" + wineCSV, "-column=density", "-include=weibull,gamma", "-all", "-format=json", "-cv=2", "-cv-folds=4", "-cv-seed=1", "-cv-model=all"}},
 		{"with risk measures", []string{"-file=" + wineCSV, "-column=density", "-include=weibull,gamma,cauchy", "-all", "-format=json", "-risk", "-risk-confidence=0.95,0.99", "-risk-thresholds=1,10"}},
+		{"with risk bootstrap", []string{"-file=" + wineCSV, "-column=density", "-include=weibull,gamma", "-all", "-format=json", "-bootstrap=5", "-bootstrap-seed=1", "-risk", "-risk-bootstrap"}},
 		{"with time series diagnostics", []string{"-file=" + wineCSV, "-column=density", "-include=weibull,gamma", "-all", "-format=json", "-acf", "-acf-maxlag=8", "-block-bootstrap=20", "-block-length=12", "-block-seed=3"}},
 		{"with return levels", []string{"-file=" + wineCSV, "-column=density", "-include=weibull,gamma", "-all", "-format=json", "-return-periods=10,50,100"}},
 	}

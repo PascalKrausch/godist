@@ -267,8 +267,23 @@ func writeBootstrapSection(w io.Writer, models []FitRow) {
 		if len(metricParts) > 0 {
 			fmt.Fprintf(w, "  metrics: %s\n", strings.Join(metricParts, ", "))
 		}
+		for _, k := range sortedRiskKeys(b.RiskMetrics) {
+			m := b.RiskMetrics[k]
+			fmt.Fprintf(w, "  risk %s: %.4g  [%.4g, %.4g]\n", k, m.Mean, m.Lo, m.Hi)
+		}
 	}
 	fmt.Fprintln(w)
+}
+
+// sortedRiskKeys liefert die Schlüssel einer RiskMetrics-Map sortiert für eine
+// stabile Ausgabe.
+func sortedRiskKeys(m map[string]distribution.MetricCI) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // writeRiskSection gibt die Quantil-, VaR/ES- und Überschreitungskennzahlen aus,
@@ -496,6 +511,10 @@ func writeBootstrapBlock(w io.Writer, b *distribution.BootstrapResult) {
 	for _, p := range b.Params {
 		fmt.Fprintf(w, "  %s: %.4g  [%.4g, %.4g]\n", p.Name, p.Mean, p.Lo, p.Hi)
 	}
+	for _, k := range sortedRiskKeys(b.RiskMetrics) {
+		m := b.RiskMetrics[k]
+		fmt.Fprintf(w, "  risk %s: %.4g  [%.4g, %.4g]\n", k, m.Mean, m.Lo, m.Hi)
+	}
 }
 
 // writeDescriptive schreibt die deskriptiven Kennzahlen als Block. Nicht berechenbare Werte erscheinen als Gedankenstrich.
@@ -512,7 +531,34 @@ func writeDescriptive(w io.Writer, s stats.Summary) {
 	fmt.Fprintf(w, "Kurtosis:     %s (excess)\n", formatStat(s.Kurtosis))
 	fmt.Fprintf(w, "Ties:         %d (%s)\n", s.Ties, formatStat(s.TieRate))
 	fmt.Fprintf(w, "Max tie run:  %d (%s)\n", s.MaxTieRun, formatStat(s.MaxTieRate))
+	writeDiscreteness(w, s)
 	fmt.Fprintln(w)
+}
+
+// rawTieWarnRate ist der Schwellenwert für Ties in Daten ohne detektiertes
+// Messgitter: Bei stetigen float64-Daten sind Duplikate fast immer auf
+// Rundung oder Punktmassen zurückzuführen.
+const rawTieWarnRate = 0.001
+
+// writeDiscreteness gibt die Messauflösungs-Diagnose aus: das geschätzte
+// Gitter, die erwartete Tie-Zahl und Warnungen bei Häufungen jenseits der
+// Rundung oder bei Ties ohne erkennbares Gitter.
+func writeDiscreteness(w io.Writer, s stats.Summary) {
+	// Resolution > 0 deckt sowohl NaN (kein Gitter) als auch den Nullwert
+	// eines manuell gebauten Summary ab.
+	if s.Resolution > 0 && s.Levels > 1 {
+		fmt.Fprintf(w, "Measurement grid: resolution ≈ %.4g, %d levels\n", s.Resolution, s.Levels)
+		if s.ExpectedTies > 0 {
+			fmt.Fprintf(w, "Expected ties:   ≈ %.1f (ties are explained by rounding if close to %d)\n", s.ExpectedTies, s.Ties)
+		}
+		if s.HeapRatio >= stats.HeapWarnRatio {
+			fmt.Fprintf(w, "Warning: heaping at ≈ %.4g (%.2gx smoothed level expectation) — possible point mass beyond rounding\n", s.HeapValue, s.HeapRatio)
+		}
+		return
+	}
+	if s.Ties > 0 && s.N > 0 && float64(s.Ties)/float64(s.N) > rawTieWarnRate {
+		fmt.Fprintf(w, "Warning: %d ties without a detectable measurement grid — check for rounding below detection or point masses\n", s.Ties)
+	}
 }
 
 // formatRuntime formatiert eine Laufzeit in Millisekunden; ab einer Sekunde wird in Sekunden ausgegeben.

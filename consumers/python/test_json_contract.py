@@ -6,13 +6,26 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import fields
 from pathlib import Path
 
 import jsonschema
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from distfit_client import FitReport, run_distfit  # noqa: E402
+from distfit_client import (  # noqa: E402
+    BootstrapResult,
+    CVResult,
+    ExceedancePoint,
+    FitReport,
+    FitRow,
+    MetricCI,
+    ParameterCI,
+    QuantilePoint,
+    RiskResult,
+    TailRiskPoint,
+    run_distfit,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 SCHEMA = json.loads((REPO / "docs" / "json.schema.json").read_text(encoding="utf-8"))
@@ -92,6 +105,42 @@ class DistfitContractTest(unittest.TestCase):
         doc["schema_version"] = 2
         with self.assertRaises(ValueError):
             FitReport.from_json(json.dumps(doc))
+
+    def test_client_reads_optional_sections(self):
+        report = run_distfit(self.binary, [
+            "-file=" + WINE, "-column=density", "-include=normal", "-dip", "-silverman", "-acf",
+            "-block-bootstrap=50", "-bootstrap=20", "-cv=3", "-risk", "-return-periods=10,50",
+            "-format=json",
+        ])
+        self.assertIsNotNone(report.dip_test)
+        self.assertIsNotNone(report.silverman_test)
+        self.assertGreater(len(report.time_series.acf), 0)
+        self.assertEqual(report.time_series.ljung_box.lags, report.time_series.max_lag)
+        self.assertEqual(report.block_bootstrap.method, "circular-block")
+        self.assertIsNotNone(report.total_duration_ms)
+        model = report.models[0]
+        self.assertGreater(len(model.bootstrap.params), 0)
+        self.assertEqual(model.cv.folds, 5)
+        self.assertGreater(len(model.risk.quantiles), 0)
+
+    def test_dataclasses_cover_schema_properties(self):
+        defs = {
+            "model": FitRow,
+            "bootstrapResult": BootstrapResult,
+            "parameterCI": ParameterCI,
+            "metricCI": MetricCI,
+            "cvResult": CVResult,
+            "riskResult": RiskResult,
+            "quantilePoint": QuantilePoint,
+            "tailRiskPoint": TailRiskPoint,
+            "exceedancePoint": ExceedancePoint,
+        }
+        self.assertLessEqual(set(SCHEMA["properties"]), {f.name for f in fields(FitReport)})
+        for name, cls in defs.items():
+            with self.subTest(defn=name):
+                self.assertLessEqual(
+                    set(SCHEMA["$defs"][name]["properties"]), {f.name for f in fields(cls)}
+                )
 
 
 if __name__ == "__main__":

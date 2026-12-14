@@ -96,6 +96,7 @@ func TestSilvermanTestRejectsInvalidConfiguration(t *testing.T) {
 	}{
 		{modes: 0, simulations: 10},
 		{modes: 1, simulations: 0},
+		{modes: 1, simulations: MaxMonteCarloSimulations + 1},
 	} {
 		if _, err := SilvermanTest([]float64{1, 2, 3}, tc.modes, tc.simulations, 1); err == nil {
 			t.Errorf("SilvermanTest(%d, %d) returned no error", tc.modes, tc.simulations)

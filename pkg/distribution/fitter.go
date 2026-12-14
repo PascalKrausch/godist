@@ -87,12 +87,12 @@ func evaluateFitSorted(dist ContinuousDistribution, sortedData []float64, discar
 				c.ks = d
 			}
 
-			// RMSE-Berechnung gegen die kontinuierliche Plotting-Position (Hazens Formel: (i - 0.5) / N)
-			for idx := i; idx < j; idx++ {
-				ecdfMid := (float64(idx) + 0.5) / nFloat
-				err := modelRight - ecdfMid
-				c.sse += err * err
-			}
+			// RMSE gegen die Mitte des ECDF-Sprungs der Gruppe und die Mitte des Modell-Sprungs.
+			// Für stetige Werte (j-i == 1) entspricht das Hazens Plotting-Position (i + 0.5) / N.
+			ecdfMid := float64(i+j) / (2 * nFloat)
+			modelMid := (modelLeft + modelRight) / 2
+			err := modelMid - ecdfMid
+			c.sse += float64(j-i) * err * err
 			i = j
 		}
 		return c

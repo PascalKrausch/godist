@@ -43,6 +43,21 @@ func (ws *dipWorkspace) init(n int) {
 	ws.lcm = growSlice(ws.lcm, n+2)
 }
 
+// dipFrac interpoliert den Anteil einer Position entlang eines
+// Change-Point-Abschnitts [lo, hi] der sortierten Werte xx. Im Regelfall ist
+// das der x-Anteil (xx[pos]-xx[lo])/(xx[hi]-xx[lo]). Bei Ties ist die
+// x-Interpolation degeneriert (xx[hi] == xx[lo], der Abschnitt ist eine
+// Sprungkante der empirischen Verteilungsfunktion); dann wird stattdessen der
+// Indexanteil (pos-lo)/(hi-lo) verwendet, damit dx endlich bleibt. Ohne diese
+// Absicherung entsteht bei gebundenen Daten 0/0 = NaN oder durch Division mit
+// +0 ein +Inf, das den Kandidaten fälschlich als Maximum markiert.
+func dipFrac(xx []float64, pos, lo, hi int) float64 {
+	if xx[hi] == xx[lo] {
+		return float64(pos-lo) / float64(hi-lo)
+	}
+	return (xx[pos] - xx[lo]) / (xx[hi] - xx[lo])
+}
+
 // DipStatistic berechnet Hartigans Dip-Statistik für einen Slice von float64-Werten.
 // Basierend auf dem Algorithmus AS 217 (Hartigan & Hartigan, 1985), inkl. der
 // Mechler-Korrektur gegen Endlosschleifen bei unimodalen Eingaben: die
@@ -174,9 +189,9 @@ func dipStatistic(data []float64, ws *dipWorkspace) float64 {
 					igcm1 := gcm[ix+1]
 					a := float64(lcmiv - igcm1 + 1)
 					b := float64(igcm - igcm1)
-					dx := a/fn - ((xx[lcmiv]-xx[igcm1])*b)/(fn*(xx[igcm]-xx[igcm1]))
+					dx := a/fn - (b/fn)*dipFrac(xx, lcmiv, igcm1, igcm)
 					iv++
-					if dx >= d {
+					if dx >= d && !math.IsInf(dx, 0) {
 						d = dx
 						ig = ix + 1
 						ih = iv - 1
@@ -186,9 +201,9 @@ func dipStatistic(data []float64, ws *dipWorkspace) float64 {
 					lcmiv1 := lcm[iv-1]
 					a := float64(lcmiv - lcmiv1)
 					b := float64(igcmx - lcmiv1 - 1)
-					dx := (xx[igcmx]-xx[lcmiv1])*a/(fn*(xx[lcmiv]-xx[lcmiv1])) - b/fn
+					dx := (a/fn)*dipFrac(xx, igcmx, lcmiv1, lcmiv) - b/fn
 					ix--
-					if dx >= d {
+					if dx >= d && !math.IsInf(dx, 0) {
 						d = dx
 						ig = ix + 1
 						ih = iv

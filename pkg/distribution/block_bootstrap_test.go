@@ -124,6 +124,29 @@ func TestBlockBootstrapStatistikLaenge(t *testing.T) {
 	}
 }
 
+// TestCircularBlockSampleHugeBlockLength: blockLen weit über n darf weder in
+// eine riesige Allokation noch in eine Endlosschleife laufen; das Ergebnis ist
+// eine einzelne zyklische Rotation.
+func TestCircularBlockSampleHugeBlockLength(t *testing.T) {
+	data := []float64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+	out := CircularBlockSample(data, 1<<40, rand.New(rand.NewPCG(7, 9)))
+	if len(out) != len(data) {
+		t.Fatalf("Länge = %d, want %d", len(out), len(data))
+	}
+	start := -1
+	for i, v := range data {
+		if v == out[0] {
+			start = i
+			break
+		}
+	}
+	for i, v := range out {
+		if v != data[(start+i)%len(data)] {
+			t.Fatalf("Position %d: %g, erwartet Rotation ab Start %d", i, v, start)
+		}
+	}
+}
+
 // TestBlockBootstrapCIBlockLengthEins: L = 1 ist zulässig und muss laufen.
 func TestBlockBootstrapCIBlockLengthEins(t *testing.T) {
 	data := sampleNormal(newTestRNG(), 2, 1, 200)
@@ -180,6 +203,7 @@ func TestBlockBootstrapCIRejectsInvalidInput(t *testing.T) {
 		{"NaN", []float64{1, math.NaN(), 3, 4, 5, 6}, meanStat, BlockBootstrapConfig{BlockLength: 2, B: 10, Level: 0.95, Seed: 1}},
 		{"blockLength 0", valid, meanStat, BlockBootstrapConfig{BlockLength: 0, B: 10, Level: 0.95, Seed: 1}},
 		{"B 0", valid, meanStat, BlockBootstrapConfig{BlockLength: 5, B: 0, Level: 0.95, Seed: 1}},
+		{"B zu groß", valid, meanStat, BlockBootstrapConfig{BlockLength: 5, B: MaxBlockBootstrapReplicates + 1, Level: 0.95, Seed: 1}},
 		{"level 0", valid, meanStat, BlockBootstrapConfig{BlockLength: 5, B: 10, Level: 0, Seed: 1}},
 		{"level 1", valid, meanStat, BlockBootstrapConfig{BlockLength: 5, B: 10, Level: 1, Seed: 1}},
 		{"alle Fehlschläge", valid, func([]float64) float64 { return math.NaN() }, BlockBootstrapConfig{BlockLength: 5, B: 10, Level: 0.95, Seed: 1}},

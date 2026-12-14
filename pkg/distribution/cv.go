@@ -2,6 +2,7 @@ package distribution
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"runtime"
@@ -71,6 +72,9 @@ func CrossValidate(fitter Fitter, data []float64, cfg CVConfig) (*CVResult, erro
 	}
 	if cfg.Repeats < 1 {
 		return nil, errors.New("cross-validation: repeats muss mindestens 1 sein")
+	}
+	if cfg.Repeats > MaxCVTasks/cfg.Folds {
+		return nil, fmt.Errorf("cross-validation: folds*repeats überschreitet das Maximum von %d", MaxCVTasks)
 	}
 	cleaned := CleanDataWithZero(data)
 	n := len(cleaned)

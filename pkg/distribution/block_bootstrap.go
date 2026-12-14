@@ -47,18 +47,22 @@ type BlockBootstrapResult struct {
 // data, indem Blöcke der Länge blockLen mit Zurücklegen gestartet werden
 // (zirkulär: ein Block, der über das Ende läuft, wird am Anfang fortgesetzt).
 // Die Anzahl der Blöcke ist ceil(n/L); der letzte Block wird auf n gekürzt.
-// data darf nicht leer sein und blockLen muss >= 1 sein.
+// data darf nicht leer sein und blockLen muss >= 1 sein; kleinere Werte werden
+// auf 1 erhöht, Werte größer als n liefern eine einzelne zyklische Rotation.
 func CircularBlockSample(data []float64, blockLen int, rng *rand.Rand) []float64 {
 	n := len(data)
-	numBlocks := (n + blockLen - 1) / blockLen
-	out := make([]float64, 0, numBlocks*blockLen)
-	for b := 0; b < numBlocks; b++ {
+	if blockLen < 1 {
+		blockLen = 1
+	}
+	out := make([]float64, n)
+	for i := 0; i < n; {
 		start := rng.IntN(n)
-		for j := 0; j < blockLen; j++ {
-			out = append(out, data[(start+j)%n])
+		for j := 0; j < blockLen && i < n; j++ {
+			out[i] = data[(start+j)%n]
+			i++
 		}
 	}
-	return out[:n]
+	return out
 }
 
 // BlockBootstrapCI schätzt ein Perzentil-Konfidenzintervall für die Statistik
@@ -79,6 +83,9 @@ func BlockBootstrapCI(values []float64, stat func([]float64) float64, cfg BlockB
 	}
 	if cfg.B < 1 {
 		return nil, errors.New("block-bootstrap: B muss mindestens 1 sein")
+	}
+	if cfg.B > MaxBlockBootstrapReplicates {
+		return nil, fmt.Errorf("block-bootstrap: B=%d überschreitet das Maximum von %d", cfg.B, MaxBlockBootstrapReplicates)
 	}
 	if cfg.Level <= 0 || cfg.Level >= 1 {
 		return nil, errors.New("block-bootstrap: level muss in (0, 1) liegen")

@@ -270,6 +270,23 @@ func TestDipStatisticReferenceAndContracts(t *testing.T) {
 		}
 	})
 
+	t.Run("stark gebundene Daten bleiben endlich", func(t *testing.T) {
+		// Gerundete bzw. diskrete Stichproben erzeugen Ties, die in der
+		// Merge-Schleife degenerierte GCM/LCM-Abschnitte (xx[hi] == xx[lo])
+		// bilden können. DipStatistic darf dadurch weder NaN noch Inf liefern.
+		rng := rand.New(rand.NewPCG(99, 5))
+		for trial := 0; trial < 25; trial++ {
+			data := make([]float64, 60)
+			for i := range data {
+				data[i] = math.Round(rng.NormFloat64()*2) / 2
+			}
+			got := DipStatistic(data)
+			if math.IsNaN(got) || math.IsInf(got, 0) || got < 0 || got > 0.5 {
+				t.Fatalf("Trial %d: DipStatistic = %v, want endlichen Wert in [0, 0.5]", trial, got)
+			}
+		}
+	})
+
 	t.Run("NaN und Inf werden ignoriert", func(t *testing.T) {
 		clean := []float64{-2.0, -1.9, -2.1, 2.0, 1.9, 2.1}
 		dirty := []float64{math.NaN(), -2.0, math.Inf(1), -1.9, -2.1, 2.0, math.Inf(-1), 1.9, 2.1}

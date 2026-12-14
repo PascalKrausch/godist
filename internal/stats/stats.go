@@ -35,42 +35,62 @@ type Summary struct {
 	TieRate    float64
 	MaxTieRun  int
 	MaxTieRate float64
+	// Diskretheitsdiagnose: Resolution ist die geschätzte Mess-/Rundungsauflösung
+	// (NaN, wenn kein Gitter detektiert wurde), Levels die Anzahl belegter
+	// Gitterpositionen, ExpectedTies die unter dem Besetzungsmodell erwartete
+	// Tie-Zahl (NaN, wenn nicht schätzbar), HeapRatio/HeapValue die stärkste
+	// Häufung über die geglättete Level-Erwartung hinaus (NaN ohne Gitter).
+	Resolution   float64
+	Levels       int
+	ExpectedTies float64
+	HeapRatio    float64
+	HeapValue    float64
 }
 
 // MarshalJSON schreibt nicht berechenbare Kennzahlen als null, damit das JSON gültig bleibt.
 func (s Summary) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		N          int      `json:"n"`
-		Mean       *float64 `json:"mean"`
-		Median     *float64 `json:"median"`
-		Variance   *float64 `json:"variance"`
-		StdDev     *float64 `json:"std_dev"`
-		Min        *float64 `json:"min"`
-		Q1         *float64 `json:"q1"`
-		Q3         *float64 `json:"q3"`
-		Max        *float64 `json:"max"`
-		Skewness   *float64 `json:"skewness"`
-		Kurtosis   *float64 `json:"kurtosis"`
-		Ties       int      `json:"ties"`
-		TieRate    *float64 `json:"tie_rate"`
-		MaxTieRun  int      `json:"max_tie_run"`
-		MaxTieRate *float64 `json:"max_tie_rate"`
+		N            int      `json:"n"`
+		Mean         *float64 `json:"mean"`
+		Median       *float64 `json:"median"`
+		Variance     *float64 `json:"variance"`
+		StdDev       *float64 `json:"std_dev"`
+		Min          *float64 `json:"min"`
+		Q1           *float64 `json:"q1"`
+		Q3           *float64 `json:"q3"`
+		Max          *float64 `json:"max"`
+		Skewness     *float64 `json:"skewness"`
+		Kurtosis     *float64 `json:"kurtosis"`
+		Ties         int      `json:"ties"`
+		TieRate      *float64 `json:"tie_rate"`
+		MaxTieRun    int      `json:"max_tie_run"`
+		MaxTieRate   *float64 `json:"max_tie_rate"`
+		Resolution   *float64 `json:"resolution"`
+		Levels       int      `json:"levels"`
+		ExpectedTies *float64 `json:"expected_ties"`
+		HeapRatio    *float64 `json:"heap_ratio"`
+		HeapValue    *float64 `json:"heap_value"`
 	}{
-		N:          s.N,
-		Mean:       finiteOrNil(s.Mean),
-		Median:     finiteOrNil(s.Median),
-		Variance:   finiteOrNil(s.Variance),
-		StdDev:     finiteOrNil(s.StdDev),
-		Min:        finiteOrNil(s.Min),
-		Q1:         finiteOrNil(s.Q1),
-		Q3:         finiteOrNil(s.Q3),
-		Max:        finiteOrNil(s.Max),
-		Skewness:   finiteOrNil(s.Skewness),
-		Kurtosis:   finiteOrNil(s.Kurtosis),
-		Ties:       s.Ties,
-		TieRate:    finiteOrNil(s.TieRate),
-		MaxTieRun:  s.MaxTieRun,
-		MaxTieRate: finiteOrNil(s.MaxTieRate),
+		N:            s.N,
+		Mean:         finiteOrNil(s.Mean),
+		Median:       finiteOrNil(s.Median),
+		Variance:     finiteOrNil(s.Variance),
+		StdDev:       finiteOrNil(s.StdDev),
+		Min:          finiteOrNil(s.Min),
+		Q1:           finiteOrNil(s.Q1),
+		Q3:           finiteOrNil(s.Q3),
+		Max:          finiteOrNil(s.Max),
+		Skewness:     finiteOrNil(s.Skewness),
+		Kurtosis:     finiteOrNil(s.Kurtosis),
+		Ties:         s.Ties,
+		TieRate:      finiteOrNil(s.TieRate),
+		MaxTieRun:    s.MaxTieRun,
+		MaxTieRate:   finiteOrNil(s.MaxTieRate),
+		Resolution:   finiteOrNil(s.Resolution),
+		Levels:       s.Levels,
+		ExpectedTies: finiteOrNil(s.ExpectedTies),
+		HeapRatio:    finiteOrNil(s.HeapRatio),
+		HeapValue:    finiteOrNil(s.HeapValue),
 	})
 }
 
@@ -86,18 +106,22 @@ func finiteOrNil(v float64) *float64 {
 func Describe(values []float64) Summary {
 	nan := math.NaN()
 	s := Summary{
-		N:        len(values),
-		Mean:     nan,
-		Median:   nan,
-		Variance: nan,
-		StdDev:   nan,
-		Min:      nan,
-		Q1:       nan,
-		Q3:       nan,
-		Max:      nan,
-		Skewness: nan,
-		Kurtosis: nan,
-		TieRate:  nan,
+		N:            len(values),
+		Mean:         nan,
+		Median:       nan,
+		Variance:     nan,
+		StdDev:       nan,
+		Min:          nan,
+		Q1:           nan,
+		Q3:           nan,
+		Max:          nan,
+		Skewness:     nan,
+		Kurtosis:     nan,
+		TieRate:      nan,
+		Resolution:   nan,
+		ExpectedTies: nan,
+		HeapRatio:    nan,
+		HeapValue:    nan,
 	}
 	if len(values) == 0 {
 		return s
@@ -145,6 +169,13 @@ func Describe(values []float64) Summary {
 	if s.StdDev > 0 && len(values) >= 4 {
 		s.Kurtosis = stat.ExKurtosis(values, nil)
 	}
+
+	disc := estimateDiscreteness(sorted)
+	s.Levels = disc.levels
+	s.Resolution = disc.resolution
+	s.ExpectedTies = disc.expectedTies
+	s.HeapRatio = disc.heapRatio
+	s.HeapValue = disc.heapValue
 	return s
 }
 

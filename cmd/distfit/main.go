@@ -54,7 +54,7 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	fs.Usage = func() { writeUsage(stderr, fs) }
 
 	fileFlag := fs.String("file", "", "Pfad zur Datei (.csv, .json, .txt)")
-	column := fs.String("column", "", "CSV/JSON: Spaltenname oder Feldname (ohne Angabe: einzige numerische Spalte/Feld)")
+	column := fs.String("column", "", "CSV/JSON: Spaltenname, Index oder JSON-Pfad (z. B. data.temperatur); ohne Angabe automatische Auswahl")
 	delimiter := fs.String("delimiter", "", "CSV: Feldtrennzeichen (auto, ;, ,, tab, |); Standard: auto")
 	allModels := fs.Bool("all", false, "Alle Modelle vergleichen statt nur das beste anzuzeigen")
 	format := fs.String("format", "text", "Ausgabeformat: text, json oder plot (ohne -all nur das AIC-beste Modell)")
@@ -84,6 +84,8 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	riskConfidence := fs.String("risk-confidence", "0.95,0.99", "Konfidenzniveaus für VaR und Expected Shortfall, kommasepariert (Werte in (0, 1))")
 	riskThresholds := fs.String("risk-thresholds", "", "Schwellenwerte für Überschreitungswahrscheinlichkeiten P(X > t), kommasepariert (leer = keine)")
 	riskModel := fs.String("risk-model", "all", "Für welche Modelle Risiko-Kennzahlen laufen: best oder all")
+	riskBootstrap := fs.Bool("risk-bootstrap", false, "Risiko-Kennzahlen zusätzlich pro Bootstrap-Replicate auswerten und als Konfidenzintervalle ausgeben (erfordert -risk und -bootstrap)")
+	riskBootstrapES := fs.Bool("risk-bootstrap-es", true, "Expected Shortfall in die Bootstrap-Risikokennzahlen aufnehmen; false spart die ES-Quadratur pro Replicate (erfordert -risk-bootstrap)")
 	acf := fs.Bool("acf", false, "Zeitreihendiagnose auf die Stichprobe in Eingabereihenfolge: ACF, PACF und Ljung-Box-Test (setzt äquidistante Beobachtungen voraus)")
 	acfMaxLag := fs.Int("acf-maxlag", 10, "Maximaler Lag für -acf (ACF, PACF und Ljung-Box)")
 	blockBootstrap := fs.Int("block-bootstrap", 0, "Zirkuläre Block-Bootstrap-Wiederholungen für das Konfidenzintervall des Mittelwerts (0 = aus; erhält Autokorrelation)")
@@ -127,6 +129,9 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 	}
 	if err == nil {
 		err = validateRiskFlags(fs, *risk, riskCfg, *riskModel)
+	}
+	if err == nil {
+		err = validateRiskBootstrapFlags(fs, *riskBootstrap, *bootstrap)
 	}
 	if err == nil {
 		err = validateACFFlags(fs, *acf, *acfMaxLag, *format)
@@ -177,6 +182,11 @@ func runFitCommand(name string, args []string, allowPositional bool, stdout, std
 		Method: bootMethod,
 		Level:  *bootstrapCI,
 		Seed:   *bootstrapSeed,
+	}
+	if *riskBootstrap {
+		rc := riskCfg
+		bootCfg.Risk = &rc
+		bootCfg.RiskSkipES = !*riskBootstrapES
 	}
 	if bootCfg.B > 0 {
 		if bootCfg.Seed == 0 {
@@ -476,6 +486,9 @@ func validateBootstrapFlags(fs *flag.FlagSet, b int, method distribution.Bootstr
 	if b < 0 {
 		return errors.New("-bootstrap muss >= 0 sein")
 	}
+	if b > distribution.MaxBootstrapReplicates {
+		return fmt.Errorf("-bootstrap überschreitet das Maximum von %d", distribution.MaxBootstrapReplicates)
+	}
 	if level <= 0 || level >= 1 {
 		return fmt.Errorf("ungültiges -bootstrap-ci %v (erlaubt: Wert in (0, 1))", level)
 	}
@@ -505,6 +518,9 @@ func validateDipFlags(fs *flag.FlagSet, enabled bool, simulations int, format st
 		if simulations < 1 {
 			return fmt.Errorf("-dip-simulations muss >= 1 sein, erhalten: %d", simulations)
 		}
+		if simulations > distribution.MaxMonteCarloSimulations {
+			return fmt.Errorf("-dip-simulations überschreitet das Maximum von %d", distribution.MaxMonteCarloSimulations)
+		}
 		if format == "plot" {
 			return errors.New("-dip ist mit -format=plot nicht kombinierbar (Text- oder JSON-Ausgabe verwenden)")
 		}
@@ -531,6 +547,9 @@ func validateSilvermanFlags(fs *flag.FlagSet, enabled bool, modes, simulations i
 		if simulations < 1 {
 			return fmt.Errorf("-silverman-simulations muss >= 1 sein, erhalten: %d", simulations)
 		}
+		if simulations > distribution.MaxMonteCarloSimulations {
+			return fmt.Errorf("-silverman-simulations überschreitet das Maximum von %d", distribution.MaxMonteCarloSimulations)
+		}
 		return nil
 	}
 	var stray []string
@@ -554,6 +573,9 @@ func validateCVFlags(fs *flag.FlagSet, repeats, folds int, scope string) error {
 	}
 	if folds < 2 {
 		return fmt.Errorf("-cv-folds muss >= 2 sein, erhalten: %d", folds)
+	}
+	if repeats > distribution.MaxCVTasks/folds {
+		return fmt.Errorf("-cv × -cv-folds überschreitet das Maximum von %d Tasks", distribution.MaxCVTasks)
 	}
 	if repeats == 0 {
 		var stray []string
@@ -608,6 +630,9 @@ func validateACFFlags(fs *flag.FlagSet, enabled bool, maxLag int, format string)
 func validateBlockBootstrapFlags(fs *flag.FlagSet, b, blockLen int, level float64) error {
 	if b < 0 {
 		return errors.New("-block-bootstrap muss >= 0 sein")
+	}
+	if b > distribution.MaxBlockBootstrapReplicates {
+		return fmt.Errorf("-block-bootstrap überschreitet das Maximum von %d", distribution.MaxBlockBootstrapReplicates)
 	}
 	if blockLen < 0 {
 		return fmt.Errorf("-block-length muss >= 0 sein, erhalten: %d", blockLen)
@@ -692,7 +717,7 @@ func autoBlockLength(n int) int {
 // und hängt das Ergebnis an FitResult.Bootstrap. scope "best" beschränkt auf das
 // Modell mit dem kleinsten AIC, "all" auf alle erfolgreichen Fits.
 func applyBootstrap(results []distribution.FitResult, fitters []distribution.Fitter, data []float64, cfg distribution.BootstrapConfig, scope string, stderr io.Writer) {
-	if cfg.B <= 0 {
+	if cfg.B <= 0 || len(results) == 0 {
 		return
 	}
 	byName := make(map[string]distribution.Fitter, len(fitters))
@@ -780,7 +805,7 @@ func validateRiskFlags(fs *flag.FlagSet, enabled bool, cfg distribution.RiskConf
 		var stray []string
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "risk-quantiles", "risk-confidence", "risk-thresholds", "risk-model":
+			case "risk-quantiles", "risk-confidence", "risk-thresholds", "risk-model", "risk-bootstrap", "risk-bootstrap-es":
 				stray = append(stray, "-"+f.Name)
 			}
 		})
@@ -805,11 +830,33 @@ func validateRiskFlags(fs *flag.FlagSet, enabled bool, cfg distribution.RiskConf
 	return nil
 }
 
+// validateRiskBootstrapFlags prüft die Bootstrap-Risiko-Optionen.
+// -risk-bootstrap erfordert -bootstrap > 0 (neben -risk, das validateRiskFlags
+// prüft); -risk-bootstrap-es ist nur mit -risk-bootstrap gesetzt sinnvoll.
+func validateRiskBootstrapFlags(fs *flag.FlagSet, riskBoot bool, bootstrapB int) error {
+	if riskBoot {
+		if bootstrapB <= 0 {
+			return errors.New("-risk-bootstrap erfordert -bootstrap > 0")
+		}
+		return nil
+	}
+	var stray []string
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "risk-bootstrap-es" {
+			stray = append(stray, "-"+f.Name)
+		}
+	})
+	if len(stray) > 0 {
+		return fmt.Errorf("%s erfordert -risk-bootstrap", strings.Join(stray, ", "))
+	}
+	return nil
+}
+
 // applyRisk berechnet die Risiko-Kennzahlen samt empirischer Benchmarks für die
 // gewählten Modelle und hängt das Ergebnis an FitResult.Risk. scope "best"
 // beschränkt auf das Modell mit dem kleinsten AIC, "all" auf alle erfolgreichen Fits.
 func applyRisk(results []distribution.FitResult, data []float64, cfg distribution.RiskConfig, scope string, stderr io.Writer) {
-	if len(cfg.QuantileLevels)+len(cfg.ConfidenceLevels)+len(cfg.Thresholds) == 0 {
+	if len(results) == 0 || len(cfg.QuantileLevels)+len(cfg.ConfidenceLevels)+len(cfg.Thresholds) == 0 {
 		return
 	}
 	idxs := make([]int, 0, len(results))
@@ -842,7 +889,7 @@ func applyRisk(results []distribution.FitResult, data []float64, cfg distributio
 // besten Modelle nach AIC. Alle Modelle nutzen dieselben Fold-Aufteilungen,
 // solange Seed und Daten gleich sind.
 func applyCV(results []distribution.FitResult, fitters []distribution.Fitter, data []float64, cfg distribution.CVConfig, scope string, stderr io.Writer) {
-	if cfg.Repeats <= 0 {
+	if cfg.Repeats <= 0 || len(results) == 0 {
 		return
 	}
 	byName := make(map[string]distribution.Fitter, len(fitters))
@@ -869,6 +916,9 @@ func applyCV(results []distribution.FitResult, fitters []distribution.Fitter, da
 // "best" das Modell mit dem kleinsten AIC, "all" alle, eine Zahl n die n
 // besten Modelle nach AIC.
 func cvScopeIndices(results []distribution.FitResult, scope string) []int {
+	if len(results) == 0 {
+		return nil
+	}
 	if scope == "all" {
 		idxs := make([]int, len(results))
 		for i := range results {
@@ -901,7 +951,7 @@ func cvScopeIndices(results []distribution.FitResult, scope string) []int {
 // FitResult.ReturnLevels. scope "best" beschränkt auf das Modell mit dem
 // kleinsten AIC, "all" auf alle erfolgreichen Fits.
 func applyReturnLevels(results []distribution.FitResult, periods []float64, scope string, stderr io.Writer) {
-	if len(periods) == 0 {
+	if len(periods) == 0 || len(results) == 0 {
 		return
 	}
 	for _, i := range cvScopeIndices(results, scope) {

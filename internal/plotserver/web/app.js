@@ -541,6 +541,11 @@ function renderDescriptive(payload) {
     ["Tie-Rate", formatNumber(d.tie_rate)],
     ["Längster Tie-Run", d.max_tie_run === null || d.max_tie_run === undefined ? "–" : String(d.max_tie_run)],
     ["Max Tie-Rate", formatNumber(d.max_tie_rate)],
+    ["Auflösung (Messgitter)", formatNumber(d.resolution)],
+    ["Gitter-Levels", d.levels === null || d.levels === undefined ? "–" : String(d.levels)],
+    ["Erwartete Ties", formatNumber(d.expected_ties)],
+    ["Max. Häufungsfaktor", formatNumber(d.heap_ratio)],
+    ["Häufungsstelle", formatNumber(d.heap_value)],
   ];
 
   const body = document.querySelector("#descriptive-body");

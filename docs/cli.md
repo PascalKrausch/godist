@@ -80,6 +80,8 @@ Tausendertrennzeichen werden mitgelesen, wenn die Zelle auch das Dezimalzeichen 
 | `-risk-confidence` | Liste, kommasepariert | Konfidenzniveaus α in (0, 1) für VaR und Expected Shortfall. Standard: `0.95,0.99`. Erfordert `-risk`. |
 | `-risk-thresholds` | Liste, kommasepariert | Schwellenwerte t für `P(X > t)`. Standard: leer (kein Block). Erfordert `-risk`. |
 | `-risk-model` | `best` oder `all` | Für welche Modelle Risiko-Kennzahlen laufen: nur das AIC-beste (`best`) oder alle erfolgreichen Fits (`all`, Standard). Erfordert `-risk`. |
+| `-risk-bootstrap` | – | Die `-risk`-Kennzahlen zusätzlich pro Bootstrap-Replicate auswerten (Quantile, VaR, ES, Überschreitungen) und als Perzentil-Konfidenzintervalle unter `bootstrap.risk_metrics` ausgeben. Erfordert `-risk` und `-bootstrap`. |
+| `-risk-bootstrap-es` | `true` oder `false` | Expected Shortfall in die Bootstrap-Risikokennzahlen aufnehmen. Standard: `true`; `false` lässt die `es:`-Kennzahlen weg und spart die ES-Quadratur pro Replicate. Erfordert `-risk-bootstrap`. |
 | `-acf` | – | Zeitreihendiagnose auf die Stichprobe in Eingabereihenfolge: ACF, PACF und Ljung-Box-Test. Siehe unten. |
 | `-acf-maxlag` | Ganzzahl ≥ 1 | Maximaler Lag für `-acf`. Standard: `10`; wirksam ist höchstens `⌊(n−1)/2⌋`. Erfordert `-acf`. |
 | `-block-bootstrap` | Ganzzahl ≥ 0 | Zirkuläre Block-Bootstrap-Wiederholungen für das Konfidenzintervall des Mittelwerts. `0` = aus (Standard). |
@@ -270,6 +272,19 @@ distfit fit werte.txt -all -risk -risk-thresholds=5,10 -risk-model=all
 Die Flags ohne `-risk` sind ein Aufruffehler (Exit `2`); die Niveau-Listen werden sortiert und dedupliziert. Im Textbericht erscheint eine VaR/ES-Tabelle pro Modell sowie Quantile und Überschreitungen für das AIC-beste Modell; im Einzelmodus ein kompakter Block. `-format=plot` zeigt die Kennzahlen nicht an; sie stehen in Text- und JSON-Ausgabe (`models[].risk`).
 
 **Empirische Benchmarks (In-sample-Kalibrierung):** Zu jedem Modellwert liefert `-risk` den empirischen Gegenwert aus derselben Stichprobe: das Typ-7-Stichprobenquantil zu jedem Quantilniveau, den beobachteten Überschreitungsanteil `P̂(X > t)` zu jeder Schwelle und den Anteil der Beobachtungen über dem modellierten VaR (`empirical_exceedance` im JSON, `obs>VaR` im Text). Letzterer ist der In-sample-Backtest des VaR: für ein kalibriertes Modell sollte er nahe am Soll `1−α` liegen (z. B. 5 % bei α = 95 %). Die Werte sind deterministisch und in-sample — sie prüfen die Kalibrierung, keine Out-of-sample-Güte.
+
+### Bootstrap-Konfidenzintervalle für Risikokennzahlen
+
+Mit `-risk-bootstrap` werden die `-risk`-Kennzahlen nicht nur für das Basismodell, sondern in jeder Bootstrap-Replicate auf dem **erneut gefitteten** Modell berechnet; die Verteilung über die Replicates ergibt Perzentil-Intervalle zum Niveau `-bootstrap-ci`. So propagiert die Parameterschätzungunsicherheit in VaR, ES, Quantile und Überschreitungswahrscheinlichkeiten — die Punktwerte in `models[].risk` bleiben unverändert, die Intervalle stehen in `models[].bootstrap.risk_metrics` (JSON) bzw. als `risk <schlüssel>`-Zeilen im Bootstrap-Abschnitt (Text).
+
+```bash
+distfit fit werte.txt -risk -risk-confidence=0.95,0.99 -bootstrap=500 -risk-bootstrap
+distfit fit werte.txt -all -risk -risk-bootstrap -bootstrap=200 -bootstrap-model=best -risk-bootstrap-es=false
+```
+
+Die Schlüssel benennen die Kennzahl und das Niveau: `q:<p>` (Quantil), `var:<α>` und `es:<α>` (obere Tail), `x:<t>` (`P(X > t)`); die Niveaus folgen `-risk-quantiles`, `-risk-confidence` und `-risk-thresholds`. Werte, die in einer Replicate nicht endlich sind (z. B. Quantile außerhalb des Trägers), gehen nicht in das Intervall ein.
+
+**Kosten:** VaR, Quantile und Überschreitungen sind pro Replicate nur Quantil-/CDF-Auswertungen und damit günstig. Das Expected Shortfall ist dagegen eine Tanh-Sinh-Quadratur pro Konfidenzniveau und dominiert den Zusatzaufwand — `-risk-bootstrap-es=false` lässt die `es:`-Kennzahlen weg, falls nur VaR/Quantile/Überschreitungen gebraucht werden. Die Intervalle erben die bekannten Grenzen der Perzentil-Methode (siehe „Aussagekraft und Grenzen“ oben); bei α = 0.99/0.999 und schweren Tails sind sie entsprechend breit.
 
 ## Zeitreihendiagnose (`-acf`, `-block-bootstrap`)
 
