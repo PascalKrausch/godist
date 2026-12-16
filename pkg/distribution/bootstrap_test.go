@@ -47,8 +47,13 @@ func TestBootstrapFitNonParametricWeibull(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"aic", "bic", "ks", "rmse"} {
-		if _, ok := res.Metrics[key]; !ok {
+		ci, ok := res.Metrics[key]
+		if !ok {
 			t.Errorf("Metrics fehlt %q", key)
+			continue
+		}
+		if ci.PValue != nil {
+			t.Errorf("Metrics[%q].PValue = %v, will nil beim nichtparametrischen Bootstrap", key, *ci.PValue)
 		}
 	}
 }
@@ -72,6 +77,35 @@ func TestBootstrapFitParametricWeibull(t *testing.T) {
 		if math.IsNaN(p.Mean) || math.IsNaN(p.Lo) || math.IsNaN(p.Hi) {
 			t.Errorf("Param %s: NaN im Intervall", p.Name)
 		}
+	}
+	ci, ok := res.Metrics["ks"]
+	if !ok || ci.PValue == nil {
+		t.Fatal("parametrischer Bootstrap: KS-p-Wert fehlt")
+	}
+	if *ci.PValue <= 0 || *ci.PValue > 1 {
+		t.Errorf("KS-p-Wert = %v, want in (0, 1]", *ci.PValue)
+	}
+}
+
+// Ein schlecht passendes Modell muss einen kleinen KS-p-Wert liefern:
+// Schiefe Weibull-Daten, fälschlich mit der Normalverteilung gefittet.
+func TestBootstrapFitParametricKSPValueDetectsBadFit(t *testing.T) {
+	data := sampleWeibull(newTestRNG(), 2.0, 3.0, 500)
+	dist, err := NormalFitter{}.Fit(data)
+	if err != nil {
+		t.Fatalf("Fit: %v", err)
+	}
+
+	res, err := BootstrapFit(NormalFitter{}, dist, data, bootstrapConfigForTest(200, BootParametric))
+	if err != nil {
+		t.Fatalf("BootstrapFit: %v", err)
+	}
+	ci, ok := res.Metrics["ks"]
+	if !ok || ci.PValue == nil {
+		t.Fatal("KS-p-Wert fehlt")
+	}
+	if *ci.PValue > 0.05 {
+		t.Errorf("KS-p-Wert = %v für falsch spezifiziertes Modell, want klein", *ci.PValue)
 	}
 }
 

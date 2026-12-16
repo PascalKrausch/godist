@@ -74,6 +74,9 @@ type MetricCI struct {
 	Mean float64 `json:"mean"`
 	Lo   float64 `json:"lo"`
 	Hi   float64 `json:"hi"`
+	// PValue ist der Bootstrap-p-Wert der Nullhypothese „das Modell passt“;
+	// nur beim Schluessel "ks" und bei parametric gesetz, sonst nil.
+	PValue *float64 `json:"p_value,omitempty"`
 }
 
 // BootstrapResult fasst die Bootstrap-Auswertung eines einzelnen Fits zusammen.
@@ -250,6 +253,18 @@ func BootstrapFit(fitter Fitter, dist ContinuousDistribution, data []float64, cf
 		res.Metrics[mk.key] = MetricCI{Mean: mean, Lo: lo, Hi: hi}
 	}
 
+	// Der KS-p-Wert ist nur beim parametrischen Bootstrap sinnvoll: Die
+	// Replicate-Verteilung muss unter dem gefitteten Modell simuliert sein,
+	// nicht aus einer Resample der Daten.
+	if cfg.Method == BootParametric {
+		if ci, ok := res.Metrics["ks"]; ok {
+			if p, ok := ksBootstrapPValue(dist, cleaned, metricVals["ks"]); ok {
+				ci.PValue = &p
+				res.Metrics["ks"] = ci
+			}
+		}
+	}
+
 	if risk != nil {
 		res.RiskMetrics = make(map[string]MetricCI, len(risk.spec))
 		for j, s := range risk.spec {
@@ -408,6 +423,29 @@ func newRiskMetricSpec(cfg RiskConfig, skipES bool) ([]riskMetricSpec, error) {
 // formatRiskLevel formatiert ein Niveau als Schlüssel-Bestandteil, z. B. "0.95".
 func formatRiskLevel(v float64) string {
 	return strconv.FormatFloat(v, 'g', -1, 64)
+}
+
+// ksBootstrapPValue berechnet den parametrischen Bootstrap-p-Wert der
+// KS-Statistik: den Anteil der Replicate-KS-Werte, die den auf den
+// Originaldaten beobachteten KS erreichen oder übertreffen, mit +1-
+// Korrektur, damit der p-Wert auch bei vollständiger Trennung > 0 bleibt.
+// ok=false, wenn keine Replicate-Werte vorliegen oder der beobachtete KS
+// nicht endlich berechenbar ist.
+func ksBootstrapPValue(dist ContinuousDistribution, data, ksReplicates []float64) (float64, bool) {
+	if len(ksReplicates) == 0 {
+		return 0, false
+	}
+	m, err := EvaluateFit(dist, data)
+	if err != nil || !IsFinite(m.KSStatistic) {
+		return 0, false
+	}
+	exceed := 0
+	for _, v := range ksReplicates {
+		if v >= m.KSStatistic {
+			exceed++
+		}
+	}
+	return float64(exceed+1) / float64(len(ksReplicates)+1), true
 }
 
 // bootstrapCI berechnet Mittelwert und Perzentil-Intervall (Typ-7-Quantile) aus den Werten.

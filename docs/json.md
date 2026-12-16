@@ -17,7 +17,7 @@ Der verbindliche Vertrag ist [`json.schema.json`](json.schema.json) (JSON Schema
 - `schema_version` ist immer vorhanden (aktuell `1`). Neue optionale Felder sind nicht-brechend; Umbenennungen oder Entfernungen erhöhen die Version.
 - `failures` ist immer vorhanden (ggf. leeres Array).
 - `models[].akaike_weight` ist die relative Modellunterstützung `exp(-ΔAIC/2) / Σ exp(-ΔAIC/2)` innerhalb der verglichenen Modelle; die Gewichte summieren sich zu 1. Die Werte hängen von der betrachteten Kandidatenmenge ab (`-include`/`-exclude` ändern sie). Ohne `-all` ist das einzelne Modell gewichtet mit 1.
-- `models[].bootstrap` ist optional und nur vorhanden, wenn `-bootstrap > 0` für dieses Modell lief (siehe [CLI.md, Bootstrap](CLI.md#bootstrap-konfidenzintervalle)). Es enthält `method` (`nonparametric` oder `parametric`), `requested`/`replicates`/`failed` (Anzahl Wiederholungen und Ausfälle), `level` (Konfidenzniveau), `seed` (für `-bootstrap-seed`), `duration_ms`, `params` (Array aus `name`, `mean`, `lo`, `hi`) und `metrics` (`aic`, `bic`, `ks`, `rmse` als `mean`/`lo`/`hi`). Optional `risk_metrics` (nur mit `-risk-bootstrap`, erfordert `-risk`): Map aus `mean`/`lo`/`hi` mit Schlüsseln `q:<p>` (Quantil), `var:<α>` und `es:<α>` (VaR/Expected Shortfall der oberen Tail), `x:<t>` (`P(X > t)`); die `es:`-Schlüssel fehlen bei `-risk-bootstrap-es=false`.
+- `models[].bootstrap` ist optional und nur vorhanden, wenn `-bootstrap > 0` für dieses Modell lief (siehe [CLI.md, Bootstrap](CLI.md#bootstrap-konfidenzintervalle)). Es enthält `method` (`nonparametric` oder `parametric`), `requested`/`replicates`/`failed` (Anzahl Wiederholungen und Ausfälle), `level` (Konfidenzniveau), `seed` (für `-bootstrap-seed`), `duration_ms`, `params` (Array aus `name`, `mean`, `lo`, `hi`) und `metrics` (`aic`, `bic`, `ks`, `rmse` als `mean`/`lo`/`hi`; der `ks`-Eintrag enthält bei `method=parametric` zusätzlich `p_value`, den Bootstrap-p-Wert der Nullhypothese „das Modell passt“). Optional `risk_metrics` (nur mit `-risk-bootstrap`, erfordert `-risk`): Map aus `mean`/`lo`/`hi` mit Schlüsseln `q:<p>` (Quantil), `var:<α>` und `es:<α>` (VaR/Expected Shortfall der oberen Tail), `x:<t>` (`P(X > t)`); die `es:`-Schlüssel fehlen bei `-risk-bootstrap-es=false`.
 - `models[].cv` ist optional und nur vorhanden, wenn `-cv > 0` für dieses Modell lief (siehe [CLI.md, Cross-Validation](CLI.md#cross-validation-out-of-sample-log-score)). Es enthält `folds`, `repeats`, `requested` (= folds × repeats), `scored`/`failed`/`out_of_support` (bewertete, fehlgeschlagene und Trägerverletzungen), `seed` (für `-cv-seed`), optional `mean_log_score`/`sd_log_score` (mittlerer prädiktiver Log-Score über die bewerteten Folds, höher ist besser; fehlen, wenn kein Fold bewertbar war) und `duration_ms`.
 - `models[].risk` ist optional und nur vorhanden, wenn `-risk` gesetzt war. Es enthält `quantiles` (Array aus `p`, `value`, `empirical`; `value` ist `null` bei nicht endlichem Quantil, `empirical` das Typ-7-Stichprobenquantil), `var_es` (Array aus `confidence`, `var`, `expected_shortfall`, `es_status` mit `ok`/`infinite`/`unavailable`, `empirical_exceedance` = Anteil der Beobachtungen über VaR, In-sample-Backtest mit Soll `1−α`) und `exceedances` (Array aus `threshold`, `probability` = `P(X > t)`, `empirical` = beobachteter Überschreitungsanteil). VaR/ES beziehen sich auf die obere Tail: `VaR_α = Q(α)`, `ES_α = (1/(1−α))·∫_α^1 Q(u)du`. Die `empirical`-Felder sind `null`, wenn die Kennzahlen ohne Daten berechnet wurden (z. B. Bibliotheksnutzung von `ComputeRisk`); die CLI liefert sie immer. Siehe [CLI.md, Risikomaße](CLI.md#quantil--und-risikomaße--risk).
 - `dip_test` ist optional und nur vorhanden, wenn `-dip` gesetzt war. Es enthält `dip` (Dip-Statistik, 0 bis 0.25), `p_value` (Monte-Carlo-p-Wert gegen Unimodalität), `simulations` und `seed` (für `-dip-seed`). Siehe [CLI.md, Dip-Test](CLI.md#dip-test).
@@ -137,9 +137,13 @@ type ParameterCI struct {
 }
 
 type MetricCI struct {
-    Mean float64 `json:"mean"`
-    Lo   float64 `json:"lo"`
-    Hi   float64 `json:"hi"`
+    Mean   float64  `json:"mean"`
+    Lo     float64  `json:"lo"`
+    Hi     float64  `json:"hi"`
+    // Optional; nur metrics["ks"] bei method=parametric. Bootstrap-p-Wert
+    // der Nullhypothese „das Modell passt“ (Anteil der Replicate-KS-Werte
+    // >= beobachteter KS, mit +1-Korrektur).
+    PValue *float64 `json:"p_value,omitempty"`
 }
 
 type BootstrapResult struct {
@@ -282,6 +286,7 @@ interface MetricCI {
   mean: number;
   lo: number;
   hi: number;
+  p_value?: number; // nur metrics.ks bei method=parametric; Bootstrap-p-Wert, H0: Modell passt
 }
 
 interface BootstrapResult {
@@ -293,7 +298,7 @@ interface BootstrapResult {
   seed: number;
   duration_ms?: number;
   params: { name: string; mean: number; lo: number; hi: number }[];
-  metrics: Record<string, MetricCI>; // Schluessel: aic, bic, ks, rmse
+  metrics: Record<string, MetricCI>; // Schluessel: aic, bic, ks, rmse; ks enthaelt bei method=parametric zusaetzlich p_value
   risk_metrics?: Record<string, MetricCI>; // nur mit -risk-bootstrap; Schluessel q:<p>, var:<α>, es:<α>, x:<t>
 }
 

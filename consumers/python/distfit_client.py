@@ -77,6 +77,8 @@ class MetricCI:
     mean: float
     lo: float
     hi: float
+    # Nur metrics["ks"] bei method=parametric: Bootstrap-p-Wert, H0: Modell passt.
+    p_value: Optional[float] = None
 
 
 @dataclass

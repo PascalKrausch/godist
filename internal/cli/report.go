@@ -261,7 +261,11 @@ func writeBootstrapSection(w io.Writer, models []FitRow) {
 		var metricParts []string
 		for _, key := range []string{"aic", "bic", "ks", "rmse"} {
 			if ci, ok := b.Metrics[key]; ok {
-				metricParts = append(metricParts, fmt.Sprintf("%s [%.4g, %.4g]", key, ci.Lo, ci.Hi))
+				part := fmt.Sprintf("%s [%.4g, %.4g]", key, ci.Lo, ci.Hi)
+				if ci.PValue != nil {
+					part += fmt.Sprintf(" p=%.4g", *ci.PValue)
+				}
+				metricParts = append(metricParts, part)
 			}
 		}
 		if len(metricParts) > 0 {
@@ -510,6 +514,9 @@ func writeBootstrapBlock(w io.Writer, b *distribution.BootstrapResult) {
 	fmt.Fprintf(w, "Bootstrap (%s, Perzentil, %d/%d Replicates):\n", b.Method, b.Replicates, b.Requested)
 	for _, p := range b.Params {
 		fmt.Fprintf(w, "  %s: %.4g  [%.4g, %.4g]\n", p.Name, p.Mean, p.Lo, p.Hi)
+	}
+	if ci, ok := b.Metrics["ks"]; ok && ci.PValue != nil {
+		fmt.Fprintf(w, "  KS p-Wert (Bootstrap, H0: Modell passt): %.4g\n", *ci.PValue)
 	}
 	for _, k := range sortedRiskKeys(b.RiskMetrics) {
 		m := b.RiskMetrics[k]

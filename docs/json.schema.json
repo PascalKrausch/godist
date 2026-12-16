@@ -267,7 +267,7 @@
         "metrics": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/metricCI" },
-          "description": "Schluessel: aic, bic, ks, rmse."
+          "description": "Schluessel: aic, bic, ks, rmse. Der ks-Eintrag traegt bei method=parametric zusaetzlich p_value (Bootstrap-p-Wert, H0: Modell passt)."
         },
         "risk_metrics": {
           "type": "object",
@@ -308,7 +308,8 @@
       "properties": {
         "mean": { "type": "number" },
         "lo": { "type": "number" },
-        "hi": { "type": "number" }
+        "hi": { "type": "number" },
+        "p_value": { "type": "number", "minimum": 0, "maximum": 1, "description": "Bootstrap-p-Wert der Nullhypothese 'Modell passt'; nur beim metrics-Schluessel ks und method=parametric vorhanden." }
       }
     }
   }
