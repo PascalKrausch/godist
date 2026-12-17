@@ -25,7 +25,13 @@ type FitRow struct {
 	AkaikeWeight float64 `json:"akaike_weight"`
 	BIC          float64 `json:"bic"`
 	KSStatistic  float64 `json:"ks_statistic"`
-	RMSE         float64 `json:"rmse"`
+	// AICc ist das bias-korrigierte AIC; null, wenn n <= k+1 (Korrektur nicht definiert).
+	AICc *float64 `json:"aicc"`
+	// ADStatistic ist die Anderson-Darling-Statistik A²; null, wenn nicht endlich berechenbar.
+	ADStatistic *float64 `json:"ad_statistic"`
+	// CVMStatistic ist die Cramér-von-Mises-Statistik W²; null, wenn nicht endlich berechenbar.
+	CVMStatistic *float64 `json:"cvm_statistic"`
+	RMSE         float64  `json:"rmse"`
 	// DurationMs ist die Walltime des Fits in Millisekunden; 0, wenn nicht gemessen.
 	DurationMs float64 `json:"duration_ms,omitempty"`
 	// Bootstrap enthält die Bootstrap-Auswertung; nil, wenn keine Wiederholungen liefen.
@@ -95,6 +101,9 @@ func BuildFitReport(results []distribution.FitResult, failures []distribution.Fi
 			AIC:          result.Metrics.AIC,
 			BIC:          result.Metrics.BIC,
 			KSStatistic:  result.Metrics.KSStatistic,
+			AICc:         finitePtr(result.Metrics.AICc),
+			ADStatistic:  finitePtr(result.Metrics.ADStatistic),
+			CVMStatistic: finitePtr(result.Metrics.CVMStatistic),
 			RMSE:         result.Metrics.RMSE,
 			DurationMs:   result.Metrics.Duration.Seconds() * 1000,
 			Bootstrap:    result.Bootstrap,
@@ -164,7 +173,7 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 	fmt.Fprintln(w, "--------")
 	fmt.Fprintf(w, "Distribution: %s\n", best.Name)
 	fmt.Fprintf(w, "Parameters:   %s\n", formatParams(best.Params))
-	fmt.Fprintf(w, "AIC / BIC:    %.2f / %.2f\n", best.AIC, best.BIC)
+	fmt.Fprintf(w, "AIC / AICc / BIC: %.2f / %s / %.2f\n", best.AIC, formatMetricPtr(best.AICc, "%.2f"), best.BIC)
 	if best.DurationMs > 0 {
 		fmt.Fprintf(w, "Runtime:      %s\n", formatRuntime(best.DurationMs))
 	}
@@ -178,10 +187,13 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 			model.Name,
 			formatParams(model.Params),
 			fmt.Sprintf("%.2f", model.AIC),
+			formatMetricPtr(model.AICc, "%.2f"),
 			fmt.Sprintf("%.2f", model.DeltaAIC),
 			fmt.Sprintf("%.3f", model.AkaikeWeight),
 			fmt.Sprintf("%.2f", model.BIC),
 			fmt.Sprintf("%.4f", model.KSStatistic),
+			formatMetricPtr(model.ADStatistic, "%.4f"),
+			formatMetricPtr(model.CVMStatistic, "%.4f"),
 			fmt.Sprintf("%.4f", model.RMSE),
 			formatRuntime(model.DurationMs),
 		})
@@ -194,10 +206,13 @@ func WriteTextReport(w io.Writer, report FitReport) error {
 		"Distribution",
 		"Parameters",
 		"AIC",
+		"AICc",
 		"Delta AIC",
 		"Weight",
 		"BIC",
 		"KS",
+		"AD",
+		"CvM",
 		"RMSE",
 		"Runtime",
 	}, tableRows)
@@ -259,7 +274,7 @@ func writeBootstrapSection(w io.Writer, models []FitRow) {
 			fmt.Fprintf(w, "  %s: %.4g  [%.4g, %.4g]\n", p.Name, p.Mean, p.Lo, p.Hi)
 		}
 		var metricParts []string
-		for _, key := range []string{"aic", "bic", "ks", "rmse"} {
+		for _, key := range []string{"aic", "aicc", "bic", "ks", "ad", "cvm", "rmse"} {
 			if ci, ok := b.Metrics[key]; ok {
 				part := fmt.Sprintf("%s [%.4g, %.4g]", key, ci.Lo, ci.Hi)
 				if ci.PValue != nil {
@@ -438,8 +453,12 @@ func WriteSummary(w io.Writer, dist distribution.ContinuousDistribution, metrics
 	fmt.Fprintf(w, "Datenpunkte:    %d%s\n", descriptive.N, discardedSuffix(discarded))
 	fmt.Fprintf(w, "Beste Kurve:    %s\n", getDistributionName(dist))
 	fmt.Fprintf(w, "Parameter:      %s\n", formatParams(paramsToMap(dist)))
-	fmt.Fprintf(w, "AIC / BIC:      %.2f / %.2f\n", metrics.AIC, metrics.BIC)
-	fmt.Fprintf(w, "KS-Statistik:   %.4f (RMSE: %.4f)\n", metrics.KSStatistic, metrics.RMSE)
+	fmt.Fprintf(w, "AIC / AICc / BIC: %.2f / %s / %.2f\n", metrics.AIC, formatMetric(metrics.AICc, "%.2f"), metrics.BIC)
+	fmt.Fprintf(w, "GOF (KS/AD/CvM):  %.4f / %s / %s (RMSE: %.4f)\n",
+		metrics.KSStatistic,
+		formatMetric(metrics.ADStatistic, "%.4f"),
+		formatMetric(metrics.CVMStatistic, "%.4f"),
+		metrics.RMSE)
 	if metrics.Duration > 0 {
 		fmt.Fprintf(w, "Runtime:        %s\n", formatRuntime(metrics.Duration.Seconds()*1000))
 	}
@@ -515,8 +534,10 @@ func writeBootstrapBlock(w io.Writer, b *distribution.BootstrapResult) {
 	for _, p := range b.Params {
 		fmt.Fprintf(w, "  %s: %.4g  [%.4g, %.4g]\n", p.Name, p.Mean, p.Lo, p.Hi)
 	}
-	if ci, ok := b.Metrics["ks"]; ok && ci.PValue != nil {
-		fmt.Fprintf(w, "  KS p-Wert (Bootstrap, H0: Modell passt): %.4g\n", *ci.PValue)
+	for _, key := range []string{"ks", "ad", "cvm"} {
+		if ci, ok := b.Metrics[key]; ok && ci.PValue != nil {
+			fmt.Fprintf(w, "  %s p-Wert (Bootstrap, H0: Modell passt): %.4g\n", strings.ToUpper(key), *ci.PValue)
+		}
 	}
 	for _, k := range sortedRiskKeys(b.RiskMetrics) {
 		m := b.RiskMetrics[k]
@@ -574,6 +595,32 @@ func formatRuntime(ms float64) string {
 		return fmt.Sprintf("%.2f s", ms/1000)
 	}
 	return fmt.Sprintf("%.1f ms", ms)
+}
+
+// finitePtr liefert einen Zeiger auf den Wert, wenn er endlich ist; sonst nil.
+// Wird für optionale Metriken genutzt, die im JSON als null erscheinen.
+func finitePtr(v float64) *float64 {
+	if !distribution.IsFinite(v) {
+		return nil
+	}
+	p := v
+	return &p
+}
+
+// formatMetric formatiert einen Metrikwert; nicht-endliche Werte erscheinen als Gedankenstrich.
+func formatMetric(v float64, verb string) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "–"
+	}
+	return fmt.Sprintf(verb, v)
+}
+
+// formatMetricPtr formatiert einen optionalen Metrikwert; nil erscheint als Gedankenstrich.
+func formatMetricPtr(p *float64, verb string) string {
+	if p == nil {
+		return "–"
+	}
+	return fmt.Sprintf(verb, *p)
 }
 
 // formatStat formatiert eine Kennzahl mit vier Nachkommastellen; NaN erscheint als Gedankenstrich.

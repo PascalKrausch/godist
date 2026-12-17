@@ -90,7 +90,7 @@
     <div class="col">
       <section class="panel">
         <h2>Parameter und Gütemaße</h2>
-        <p>Geschätzte Parameter sowie AIC, Akaike-Gewicht, BIC, KS-Statistik, RMSE und Fit-Dauer je Modell</p>
+        <p>Geschätzte Parameter sowie AIC, AICc, Akaike-Gewicht, BIC, KS-, Anderson-Darling- und Cramér-von-Mises-Statistik, RMSE und Fit-Dauer je Modell</p>
         <div class="table-wrap">
           <table id="summary-table">
             <thead>
@@ -98,9 +98,12 @@
                 <th>Modell</th>
                 <th>Parameter</th>
                 <th class="num">AIC</th>
+                <th class="num">AICc</th>
                 <th class="num">Weight</th>
                 <th class="num">BIC</th>
                 <th class="num">KS</th>
+                <th class="num">AD</th>
+                <th class="num">CvM</th>
                 <th class="num">RMSE</th>
                 <th class="num">Runtime [ms]</th>
               </tr>

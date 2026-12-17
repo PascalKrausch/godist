@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,6 +95,35 @@ func TestParseArgsDoubleDashEndsFlags(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 (Datei nicht lesbar, nicht als Flag interpretiert)", code)
 	}
+}
+
+func FuzzParseArgs(f *testing.F) {
+	f.Add("-a x pos -c")
+	f.Add("pos -a=1 -- -b")
+	f.Add("-- -a")
+	f.Add("-a -- -c pos")
+	f.Fuzz(func(t *testing.T, line string) {
+		args := strings.Fields(line)
+		fs := flag.NewFlagSet("fuzz", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		fs.String("a", "", "")
+		fs.Bool("c", false, "")
+		positional, err := parseArgs(fs, args)
+		if err != nil {
+			return
+		}
+		dashSeen := false
+		for _, a := range args {
+			if a == "--" {
+				dashSeen = true
+			}
+		}
+		for _, p := range positional {
+			if strings.HasPrefix(p, "-") && len(p) > 1 && !dashSeen {
+				t.Fatalf("positional %q looks like a flag but no -- was given (args %q)", p, args)
+			}
+		}
+	})
 }
 
 func TestListDistributionsText(t *testing.T) {

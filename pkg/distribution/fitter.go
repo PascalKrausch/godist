@@ -40,6 +40,8 @@ func evaluateFitSorted(dist ContinuousDistribution, sortedData []float64, discar
 		ll     float64
 		ks     float64
 		sse    float64
+		ad     float64
+		cvm    float64
 		failed bool
 	}
 
@@ -79,6 +81,12 @@ func evaluateFitSorted(dist ContinuousDistribution, sortedData []float64, discar
 			if hasJumps {
 				modelLeft = leftCDF.cdfLeft(x)
 			}
+			if !IsFinite(modelRight) || (hasJumps && !IsFinite(modelLeft)) {
+				// Eine nicht-endliche CDF macht KS, RMSE und die GOF-Statistiken
+				// bedeutungslos; der Fit gilt als fehlgeschlagen.
+				c.failed = true
+				return c
+			}
 
 			if d := math.Abs(modelLeft - ecdfLeft); d > c.ks {
 				c.ks = d
@@ -93,6 +101,28 @@ func evaluateFitSorted(dist ContinuousDistribution, sortedData []float64, discar
 			modelMid := (modelLeft + modelRight) / 2
 			err := modelMid - ecdfMid
 			c.sse += float64(j-i) * err * err
+
+			// Anderson-Darling- und Cramér-von-Mises-Summen. Jede Beobachtung
+			// geht mit ihrem Rang (1-basiert) ein und nutzt die rechtsstetige
+			// Modell-CDF F(x); bei Sprüngen (z. B. ZeroInflated) ist das die
+			// CDF inklusive Punktmasse. Für die Logarithmen wird F in (0,1)
+			// geklemmt, damit durch Rundung entstehende F = 0/1 endliche,
+			// aber extreme Beiträge liefern.
+			fc := math.Min(math.Max(modelRight, gofClamp), 1-gofClamp)
+			lnF := math.Log(fc)
+			ln1mF := math.Log1p(-fc)
+			for r := i; r < j; r++ {
+				rank := float64(r + 1)
+				w := 2*rank - 1
+				// AD: A² = -n - (1/n)·Σ (2i-1)·[ln F_i + ln(1-F_{n+1-i})];
+				// die zweite Summe wird auf den Rang der Beobachtung selbst
+				// umgestellt: Σ_k (2n+1-2k)·ln(1-F_k).
+				c.ad += w*lnF + (2*nFloat+1-2*rank)*ln1mF
+				// CvM: W² = Σ (F_i - (2i-1)/(2n))² + 1/(12n)
+				u := w / (2 * nFloat)
+				d := fc - u
+				c.cvm += d * d
+			}
 			i = j
 		}
 		return c
@@ -108,6 +138,8 @@ func evaluateFitSorted(dist ContinuousDistribution, sortedData []float64, discar
 				total.ks = c.ks
 			}
 			total.sse += c.sse
+			total.ad += c.ad
+			total.cvm += c.cvm
 		}
 		return total
 	})
@@ -116,8 +148,12 @@ func evaluateFitSorted(dist ContinuousDistribution, sortedData []float64, discar
 		return FitMetrics{LogLikelihood: math.Inf(-1), Converged: false}, ErrFitFailed
 	}
 
-	// Informationskriterien berechnen (AIC & BIC)
+	// Informationskriterien berechnen (AIC, AICc & BIC)
 	aic := 2.0*k - 2.0*res.ll
+	aicc := math.NaN()
+	if nFloat > k+1 {
+		aicc = aic + 2.0*k*(k+1)/(nFloat-k-1)
+	}
 	bic := k*math.Log(nFloat) - 2.0*res.ll
 	rmse := math.Sqrt(res.sse / nFloat)
 
@@ -126,12 +162,19 @@ func evaluateFitSorted(dist ContinuousDistribution, sortedData []float64, discar
 		Discarded:     discarded,
 		LogLikelihood: res.ll,
 		AIC:           aic,
+		AICc:          aicc,
 		BIC:           bic,
 		KSStatistic:   res.ks,
+		ADStatistic:   -nFloat - res.ad/nFloat,
+		CVMStatistic:  res.cvm + 1.0/(12.0*nFloat),
 		RMSE:          rmse,
 		Converged:     true,
 	}, nil
 }
+
+// gofClamp begrenzt die Modell-CDF für die Logarithmen der GOF-Statistiken
+// auf (0, 1); kleinere Abstände sind numerisch nicht auflösbar.
+const gofClamp = 1e-300
 
 // freeParamCounter liefert die Anzahl der tatsächlich geschätzten Parameter (k für AIC/BIC),
 // falls diese von Params() abweicht.

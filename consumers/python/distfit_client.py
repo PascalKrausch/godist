@@ -77,7 +77,8 @@ class MetricCI:
     mean: float
     lo: float
     hi: float
-    # Nur metrics["ks"] bei method=parametric: Bootstrap-p-Wert, H0: Modell passt.
+    # Bei method=parametric: Bootstrap-p-Wert, H0: Modell passt; nur
+    # metrics["ks"], metrics["ad"] und metrics["cvm"].
     p_value: Optional[float] = None
 
 
@@ -148,6 +149,10 @@ class FitRow:
     bic: float
     ks_statistic: float
     rmse: float
+    # null, wenn nicht berechenbar (z. B. aicc bei n <= k+1).
+    aicc: Optional[float] = None
+    ad_statistic: Optional[float] = None
+    cvm_statistic: Optional[float] = None
     akaike_weight: Optional[float] = None
     return_levels: Optional[List[Dict[str, Optional[float]]]] = None
     duration_ms: Optional[float] = None

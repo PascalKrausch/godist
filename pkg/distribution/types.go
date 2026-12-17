@@ -46,10 +46,20 @@ type FitMetrics struct {
 	Discarded     int // Anzahl der ausgeschlossenen Eingabewerte (ungültig bzw. außerhalb des Trägers)
 	LogLikelihood float64
 	AIC           float64
-	BIC           float64
-	KSStatistic   float64
-	RMSE          float64
-	Converged     bool // true wenn die Optimierung konvergiert ist
+	// AICc ist das bias-korrigierte AIC (AIC + 2k(k+1)/(n-k-1)); NaN, wenn n <= k+1.
+	AICc float64
+	BIC  float64
+	// KSStatistic ist die Kolmogorow-Smirnow-Statistik (maximaler ECDF-Abstand).
+	KSStatistic float64
+	// ADStatistic ist die Anderson-Darling-Statistik A²; gewichtet Abweichungen
+	// in den Tails stärker als KS. Wie KS setzen AD/CvM eine stetige CDF voraus;
+	// p-Werte sind wegen geschätzter Parameter nur per parametrischem Bootstrap
+	// kalibriert (BootstrapResult.Metrics["ad"/"cvm"].PValue).
+	ADStatistic float64
+	// CVMStatistic ist die Cramér-von-Mises-Statistik W².
+	CVMStatistic float64
+	RMSE         float64
+	Converged    bool // true wenn die Optimierung konvergiert ist
 	// Duration ist die Walltime des Fits inklusive Metrikberechnung; 0, wenn nicht gemessen.
 	Duration time.Duration
 }

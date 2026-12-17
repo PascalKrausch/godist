@@ -451,6 +451,11 @@ func extractNumericFields(items []any) []string {
 			continue
 		}
 		for key, value := range obj {
+			// Leere Feldnamen sind nicht adressierbar: column == "" bedeutet
+			// Auto-Detection, nicht die Auswahl des leeren Feldes.
+			if key == "" {
+				continue
+			}
 			if isNumericValue(value) {
 				fields[key] = true
 			}

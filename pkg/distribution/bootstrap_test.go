@@ -46,7 +46,7 @@ func TestBootstrapFitNonParametricWeibull(t *testing.T) {
 			t.Errorf("Param %s: ungültiges Intervall mean=%g [%g, %g]", p.Name, p.Mean, p.Lo, p.Hi)
 		}
 	}
-	for _, key := range []string{"aic", "bic", "ks", "rmse"} {
+	for _, key := range []string{"aic", "aicc", "bic", "ks", "ad", "cvm", "rmse"} {
 		ci, ok := res.Metrics[key]
 		if !ok {
 			t.Errorf("Metrics fehlt %q", key)
@@ -78,12 +78,14 @@ func TestBootstrapFitParametricWeibull(t *testing.T) {
 			t.Errorf("Param %s: NaN im Intervall", p.Name)
 		}
 	}
-	ci, ok := res.Metrics["ks"]
-	if !ok || ci.PValue == nil {
-		t.Fatal("parametrischer Bootstrap: KS-p-Wert fehlt")
-	}
-	if *ci.PValue <= 0 || *ci.PValue > 1 {
-		t.Errorf("KS-p-Wert = %v, want in (0, 1]", *ci.PValue)
+	for _, key := range []string{"ks", "ad", "cvm"} {
+		ci, ok := res.Metrics[key]
+		if !ok || ci.PValue == nil {
+			t.Fatalf("parametrischer Bootstrap: %s-p-Wert fehlt", key)
+		}
+		if *ci.PValue <= 0 || *ci.PValue > 1 {
+			t.Errorf("%s-p-Wert = %v, want in (0, 1]", key, *ci.PValue)
+		}
 	}
 }
 
@@ -100,12 +102,14 @@ func TestBootstrapFitParametricKSPValueDetectsBadFit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BootstrapFit: %v", err)
 	}
-	ci, ok := res.Metrics["ks"]
-	if !ok || ci.PValue == nil {
-		t.Fatal("KS-p-Wert fehlt")
-	}
-	if *ci.PValue > 0.05 {
-		t.Errorf("KS-p-Wert = %v für falsch spezifiziertes Modell, want klein", *ci.PValue)
+	for _, key := range []string{"ks", "ad", "cvm"} {
+		ci, ok := res.Metrics[key]
+		if !ok || ci.PValue == nil {
+			t.Fatalf("%s-p-Wert fehlt", key)
+		}
+		if *ci.PValue > 0.05 {
+			t.Errorf("%s-p-Wert = %v für falsch spezifiziertes Modell, want klein", key, *ci.PValue)
+		}
 	}
 }
 

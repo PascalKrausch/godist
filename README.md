@@ -77,9 +77,14 @@ Dabei ist `k` die Anzahl der tatsächlich frei geschätzten Parameter und `L` di
 
 Weitere aktuell ausgegebene Kennzahlen:
 
+- **AICc**: bias-korrigiertes AIC, das die Parameterzahl bei kleinen Stichproben stärker bestraft (`null`/`–`, wenn `n ≤ k+1`).
 - **BIC**: zusätzliches Informationskriterium mit stärkerer Stichprobengrößenstrafe.
 - **KS-Statistik**: maximaler Abstand zwischen empirischer und angepasster Verteilungsfunktion.
+- **AD-Statistik**: Anderson-Darling A², gewichtet Abweichungen in den Verteilungsrändern stärker.
+- **CvM-Statistik**: Cramér-von-Mises W², ein Omnibus-Abstandsmaß.
 - **RMSE**: muss in der Dokumentation eindeutig als Fehlermaß der tatsächlich verglichenen Größen definiert werden.
+
+Die Rangfolge bleibt AIC-basiert. KS, AD und CvM sind deskriptive Gütemaße: Verlässliche p-Werte (Bootstrap-kalibriert gegen die Nullhypothese „das Modell passt“) liefern sie nur über `-bootstrap -bootstrap-method=parametric` — bei geschätzten Parametern sind die klassischen asymptotischen p-Werte nicht gültig (Lilliefors-Problem).
 
 Ein niedrigerer AIC bedeutet, dass ein Modell relativ zu den betrachteten Kandidaten bevorzugt wird. Er beweist nicht, dass das Modell die Daten absolut gut beschreibt oder dass die Daten tatsächlich aus dieser Verteilung stammen. Werden Parameter aus denselben Daten geschätzt, sind Standard-p-Werte beziehungsweise kritische Werte des Kolmogorow-Smirnow-Tests nicht ohne Weiteres anwendbar; bei Bedarf sollte eine geeignete Bootstrap-Kalibrierung geprüft werden.
 
@@ -87,7 +92,7 @@ Für kleine Stichproben kann ergänzend AICc untersucht werden. Dabei sind die A
 
 ### Bootstrap-Konfidenzintervalle
 
-Optional (`-bootstrap=B`) werden pro Modell `B` Bootstrap-Wiederholungen ausgeführt und Perzentil-Konfidenzintervalle für die Parameter und die Gütemetriken (AIC, BIC, KS, RMSE) berechnet. Zwei Stichproben-Methoden stehen zur Wahl: `nonparametric` (Resampling der Daten mit Zurücklegen) und `parametric` (Sampling aus der gefitteten Verteilung). Anzahl, Niveau (`-bootstrap-ci`), Methode, Seed (`-bootstrap-seed`) und Modellumfang (`-bootstrap-model=best|all`) sind konfigurierbar; Details, Aussagekraft und Performance stehen in [docs/CLI.md](docs/CLI.md#bootstrap-konfidenzintervalle).
+Optional (`-bootstrap=B`) werden pro Modell `B` Bootstrap-Wiederholungen ausgeführt und Perzentil-Konfidenzintervalle für die Parameter und die Gütemetriken (AIC, AICc, BIC, KS, AD, CvM, RMSE) berechnet. Zwei Stichproben-Methoden stehen zur Wahl: `nonparametric` (Resampling der Daten mit Zurücklegen) und `parametric` (Sampling aus der gefitteten Verteilung). Bei `parametric` erhalten zusätzlich die GOF-Statistiken KS, AD und CvM Bootstrap-p-Werte. Anzahl, Niveau (`-bootstrap-ci`), Methode, Seed (`-bootstrap-seed`) und Modellumfang (`-bootstrap-model=best|all`) sind konfigurierbar; Details, Aussagekraft und Performance stehen in [docs/CLI.md](docs/CLI.md#bootstrap-konfidenzintervalle).
 
 Optional (`-dip`) wird zusätzlich Hartigans Dip-Test auf die Eingabestichprobe ausgeführt: Er prüft die Nullhypothese Unimodalität der Daten (nicht des Modells) und liefert Dip-Statistik und Monte-Carlo-p-Wert. Simulationszahl und Seed sind über `-dip-simulations` und `-dip-seed` konfigurierbar; in der JSON-Ausgabe erscheint das optionale Feld `dip_test`. Details stehen in [docs/CLI.md](docs/CLI.md#dip-test-unimodalität).
 

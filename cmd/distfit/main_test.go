@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,4 +224,46 @@ func TestRunWarningsGoToStderrNotStdout(t *testing.T) {
 	if !strings.Contains(stderr, "Warnung") {
 		t.Error("warning missing from stderr")
 	}
+}
+
+func FuzzBuildReturnPeriods(f *testing.F) {
+	f.Add("10,50,100")
+	f.Add("   ")
+	f.Add("1, NaN")
+	f.Add("1e308,Inf")
+	f.Add("1.0000001")
+	f.Fuzz(func(t *testing.T, list string) {
+		periods, err := buildReturnPeriods(list)
+		if err != nil {
+			if periods != nil {
+				t.Fatalf("error %v with non-nil periods %v for %q", err, periods, list)
+			}
+			return
+		}
+		for _, p := range periods {
+			if math.IsNaN(p) || math.IsInf(p, 0) || p <= 1 {
+				t.Fatalf("accepted invalid return period %v for %q", p, list)
+			}
+		}
+	})
+}
+
+func FuzzRunArgs(f *testing.F) {
+	f.Add("-format=json -dip")
+	f.Add("list distributions -format=xml")
+	f.Add("-bootstrap 0 -risk-model=best")
+	f.Add("fit -all -- -x")
+	f.Fuzz(func(t *testing.T, line string) {
+		args := strings.Fields(line)
+		if len(args) == 0 || args[0] != "list" {
+			args = append(args, "-file="+writeFile(t, "d.txt", "1.5\n2.5\n3.1\n4.2\n2.2\n"))
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(args, &stdout, &stderr)
+		switch code {
+		case exitOK, exitFailure, exitUsage:
+		default:
+			t.Fatalf("unexpected exit code %d for args %q", code, args)
+		}
+	})
 }

@@ -463,6 +463,17 @@ func TestReadDatasetJSONArrayOfObjectsWithNonNumericValues(t *testing.T) {
 	}
 }
 
+func TestReadDatasetJSONArrayOfObjectsEmptyFieldName(t *testing.T) {
+	// Ein numerisches Feld mit leerem Namen ist nicht adressierbar
+	// (column == "" bedeutet Auto-Detection) und darf keine Endlosrekursion
+	// in der Auto-Detection auslösen.
+	path := writeTempFile(t, "d.json", `[{"":0},{"":0}]`)
+	_, err := ReadDataset(path, ReadOptions{})
+	if err == nil {
+		t.Fatal("expected error for empty field name")
+	}
+}
+
 func TestReadDatasetJSONArrayOfObjectsRealWorldExample(t *testing.T) {
 	// Test mit dem echten Beispiel aus der Datei
 	path := writeTempFile(t, "d.json", `[{"year": 1985, "max_wind_gust": 91.4}, {"year": 1986, "max_wind_gust": 108.4}]`)

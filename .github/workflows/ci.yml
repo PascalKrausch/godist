@@ -33,6 +33,9 @@ jobs:
       - name: go test
         run: go test ./... -count=1
 
+      - name: go test race
+        run: go test -race ./... -count=1
+
       - name: Python einrichten
         uses: actions/setup-python@v5
         with:

@@ -75,7 +75,8 @@ type MetricCI struct {
 	Lo   float64 `json:"lo"`
 	Hi   float64 `json:"hi"`
 	// PValue ist der Bootstrap-p-Wert der Nullhypothese „das Modell passt“;
-	// nur beim Schluessel "ks" und bei parametric gesetz, sonst nil.
+	// nur bei den Schlüsseln "ks", "ad" und "cvm" und bei parametric gesetzt,
+	// sonst nil.
 	PValue *float64 `json:"p_value,omitempty"`
 }
 
@@ -116,8 +117,11 @@ var bootstrapMetricKeys = []struct {
 	get func(FitMetrics) float64
 }{
 	{"aic", func(m FitMetrics) float64 { return m.AIC }},
+	{"aicc", func(m FitMetrics) float64 { return m.AICc }},
 	{"bic", func(m FitMetrics) float64 { return m.BIC }},
 	{"ks", func(m FitMetrics) float64 { return m.KSStatistic }},
+	{"ad", func(m FitMetrics) float64 { return m.ADStatistic }},
+	{"cvm", func(m FitMetrics) float64 { return m.CVMStatistic }},
 	{"rmse", func(m FitMetrics) float64 { return m.RMSE }},
 }
 
@@ -253,14 +257,27 @@ func BootstrapFit(fitter Fitter, dist ContinuousDistribution, data []float64, cf
 		res.Metrics[mk.key] = MetricCI{Mean: mean, Lo: lo, Hi: hi}
 	}
 
-	// Der KS-p-Wert ist nur beim parametrischen Bootstrap sinnvoll: Die
-	// Replicate-Verteilung muss unter dem gefitteten Modell simuliert sein,
-	// nicht aus einer Resample der Daten.
+	// Die p-Werte der GOF-Statistiken sind nur beim parametrischen Bootstrap
+	// sinnvoll: Die Replicate-Verteilung muss unter dem gefitteten Modell
+	// simuliert sein, nicht aus einer Resample der Daten.
 	if cfg.Method == BootParametric {
-		if ci, ok := res.Metrics["ks"]; ok {
-			if p, ok := ksBootstrapPValue(dist, cleaned, metricVals["ks"]); ok {
-				ci.PValue = &p
-				res.Metrics["ks"] = ci
+		if observed, err := EvaluateFit(dist, cleaned); err == nil {
+			for _, g := range []struct {
+				key  string
+				stat float64
+			}{
+				{"ks", observed.KSStatistic},
+				{"ad", observed.ADStatistic},
+				{"cvm", observed.CVMStatistic},
+			} {
+				ci, ok := res.Metrics[g.key]
+				if !ok {
+					continue
+				}
+				if p, ok := gofBootstrapPValue(g.stat, metricVals[g.key]); ok {
+					ci.PValue = &p
+					res.Metrics[g.key] = ci
+				}
 			}
 		}
 	}
@@ -425,27 +442,24 @@ func formatRiskLevel(v float64) string {
 	return strconv.FormatFloat(v, 'g', -1, 64)
 }
 
-// ksBootstrapPValue berechnet den parametrischen Bootstrap-p-Wert der
-// KS-Statistik: den Anteil der Replicate-KS-Werte, die den auf den
-// Originaldaten beobachteten KS erreichen oder übertreffen, mit +1-
-// Korrektur, damit der p-Wert auch bei vollständiger Trennung > 0 bleibt.
-// ok=false, wenn keine Replicate-Werte vorliegen oder der beobachtete KS
-// nicht endlich berechenbar ist.
-func ksBootstrapPValue(dist ContinuousDistribution, data, ksReplicates []float64) (float64, bool) {
-	if len(ksReplicates) == 0 {
-		return 0, false
-	}
-	m, err := EvaluateFit(dist, data)
-	if err != nil || !IsFinite(m.KSStatistic) {
+// gofBootstrapPValue berechnet den parametrischen Bootstrap-p-Wert einer
+// GOF-Statistik (KS, Anderson-Darling, Cramér-von Mises): den Anteil der
+// Replicate-Werte, die den auf den Originaldaten beobachteten Wert
+// erreichen oder übertreffen, mit +1-Korrektur, damit der p-Wert auch bei
+// vollständiger Trennung > 0 bleibt.
+// ok=false, wenn keine Replicate-Werte vorliegen oder der beobachtete Wert
+// nicht endlich ist.
+func gofBootstrapPValue(observed float64, replicates []float64) (float64, bool) {
+	if len(replicates) == 0 || !IsFinite(observed) {
 		return 0, false
 	}
 	exceed := 0
-	for _, v := range ksReplicates {
-		if v >= m.KSStatistic {
+	for _, v := range replicates {
+		if v >= observed {
 			exceed++
 		}
 	}
-	return float64(exceed+1) / float64(len(ksReplicates)+1), true
+	return float64(exceed+1) / float64(len(replicates)+1), true
 }
 
 // bootstrapCI berechnet Mittelwert und Perzentil-Intervall (Typ-7-Quantile) aus den Werten.

@@ -466,9 +466,12 @@ function renderSummary(payload) {
       model.name,
       params,
       formatNumber(model.metrics.aic),
+      formatNumber(model.metrics.aicc),
       formatNumber(model.metrics.akaike_weight),
       formatNumber(model.metrics.bic),
       formatNumber(model.metrics.ks),
+      formatNumber(model.metrics.ad),
+      formatNumber(model.metrics.cvm),
       formatNumber(model.metrics.rmse),
       formatNumber(model.metrics.duration_ms),
     ];

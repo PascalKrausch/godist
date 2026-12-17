@@ -180,7 +180,7 @@ Die Intervalle erscheinen im Textbericht als Abschnitt „Bootstrap confidence i
 ### Methoden
 
 - **`nonparametric`** (Standard): Jede Replicate zieht `n` Werte mit Zurücklegen aus den (bereinigten) Daten und fitet erneut. Keine Verteilungsannahme für die Stichprobe; robust, aber bei kleinen `n` und Schiefheit können die Intervalle asymmetrisch und breit sein.
-- **`parametric`**: Jede Replicate zieht `n` Werte aus der *gefitteten* Verteilung (Inversion über `Quantile`) und fittet erneut. Engere Intervalle, aber nur sinnvoll, wenn das Modell die Daten wirklich beschreibt — die Aussagekraft hängt an der Modellgüte, nicht an den Daten. Zusätzlich liefert der `ks`-Eintrag der Metriken einen Bootstrap-p-Wert (`p_value` im JSON, `p=…` im Textbericht): der Anteil der Replicate-KS-Werte, die den auf den Originaldaten beobachteten KS erreichen oder übertreffen (mit +1-Korrektur). Er testet die Nullhypothese „das Modell passt“ — da die Replicates unter dem gefitteten Modell simuliert und jedes Mal neu gefittet werden, ist die Kalibrierung auch für geschätzte Parameter gültig (Lilliefors-Problem). Ein kleiner p-Wert spricht gegen die Modellannahme; die Auflösung ist durch `B` begrenzt (kleinste nichttriviale Auflösung ≈ 1/(B+1) ).
+- **`parametric`**: Jede Replicate zieht `n` Werte aus der *gefitteten* Verteilung (Inversion über `Quantile`) und fittet erneut. Engere Intervalle, aber nur sinnvoll, wenn das Modell die Daten wirklich beschreibt — die Aussagekraft hängt an der Modellgüte, nicht an den Daten. Zusätzlich liefern die `ks`-, `ad`- und `cvm`-Einträge der Metriken einen Bootstrap-p-Wert (`p_value` im JSON, `p=…` im Textbericht): der Anteil der Replicate-Statistiken, die den auf den Originaldaten beobachteten Wert erreichen oder übertreffen (mit +1-Korrektur). Er testet die Nullhypothese „das Modell passt“ — da die Replicates unter dem gefitteten Modell simuliert und jedes Mal neu gefittet werden, ist die Kalibrierung auch für geschätzte Parameter gültig (Lilliefors-Problem). Ein kleiner p-Wert spricht gegen die Modellannahme; die Auflösung ist durch `B` begrenzt (kleinste nichttriviale Auflösung ≈ 1/(B+1) ).
 
 Replicates, deren Fit oder Metrikberechnung scheitert (z. B. Zero-Inflated-Modelle ohne Nullwerte in der Resample, Grenzfälle bei Beta/Pareto), werden gezählt (`failed`) und nicht stillschweigend aus dem Ergebnis entfernt; die Kennzahlen `replicates`/`requested` zeigen die Ausfallquote. Unter 2 erfolgreichen Replicates gibt es keine Intervalle.
 
@@ -337,8 +337,8 @@ Warnung: hohe Parameterunsicherheit bei n=10 (ab n>20 sind die Schätzungen stab
 Datenpunkte:    10
 Beste Kurve:    Weibull
 Parameter:      scale=2.6, shape=3.35
-AIC / BIC:      26.69 / 27.29
-KS-Statistik:   0.1153 (RMSE: 0.0332)
+AIC / AICc / BIC: 26.69 / 28.40 / 27.29
+GOF (KS/AD/CvM):  0.1153 / 0.2500 / 0.0382 (RMSE: 0.0332)
 
 Descriptive statistics
 ----------------------
@@ -361,15 +361,24 @@ Best fit
 Distribution: Gamma
 ...
 Model comparison
-+------+--------------+-------------------------+-------+-----------+--------+-------+--------+--------+
-| Rank | Distribution | Parameters              | AIC   | Delta AIC | Weight | BIC   | KS     | RMSE   |
-+------+--------------+-------------------------+-------+-----------+--------+-------+--------+--------+
-| 1    | Gamma        | alpha=9.21, scale=0.253 | 26.35 | 0.00      | 0.542  | 26.95 | 0.1147 | 0.0316 |
-| 2    | Weibull      | scale=2.6, shape=3.35   | 26.69 | 0.34      | 0.458  | 27.29 | 0.1153 | 0.0332 |
-+------+--------------+-------------------------+-------+-----------+--------+-------+--------+--------+
++------+--------------+---------------------------+-------+-------+-----------+--------+-------+--------+--------+--------+---------+----------+
+| Rank | Distribution | Parameters                | AIC   | AICc  | Delta AIC | Weight | BIC   | KS     | AD     | CvM    | RMSE   | Runtime  |
++------+--------------+---------------------------+-------+-------+-----------+--------+-------+--------+--------+--------+---------+----------+
+| 1    | Gamma        | alpha=9.21, scale=0.253   | 26.35 | 28.06 | 0.00      | 0.542  | 26.95 | 0.1147 | 0.1802 | 0.0288 | 0.0316 | 0.4 ms   |
+| 2    | Weibull      | scale=2.6, shape=3.35     | 26.69 | 28.40 | 0.34      | 0.458  | 27.29 | 0.1153 | 0.2500 | 0.0382 | 0.0332 | 0.3 ms   |
++------+--------------+---------------------------+-------+-------+-----------+--------+-------+--------+--------+--------+---------+----------+
 ```
 
 Die Spalte `Weight` zeigt das Akaike-Gewicht `exp(-ΔAIC/2) / Σ exp(-ΔAIC/2)` — die relative Modellunterstützung innerhalb der verglichenen Kandidaten. Sie hängt von der Kandidatenmenge ab: `-include`/`-exclude` verändern die Gewichte. Ein Modell mit ΔAIC > 10 hat praktisch kein Gewicht mehr.
+
+Neben AIC/BIC werden pro Modell weitere Gütemaße ausgegeben:
+
+- **AICc**: bias-korrigiertes AIC (`AIC + 2k(k+1)/(n−k−1)`), das die Parameterzahl bei kleinen Stichproben stärker bestraft. Es ist nur für `n > k+1` definiert; sonst erscheint `null` im JSON bzw. `–` im Text. Die Rangfolge bleibt AIC-basiert.
+- **KS**: Kolmogorow-Smirnow-Statistik, maximaler Abstand zwischen empirischer und angepasster Verteilungsfunktion.
+- **AD**: Anderson-Darling-Statistik A², gewichtet Abweichungen in den Verteilungsrändern stärker als KS.
+- **CvM**: Cramér-von-Mises-Statistik W², ein glatter Omnibus-Abstandsmaß.
+
+AD und CvM setzen wie KS eine (nahezu) stetige CDF voraus; bei Zero-Inflated-Modellen gehen die Sprungstellen über die rechtsstetige CDF ein. Verlässliche p-Werte für KS, AD und CvM liefert nur das parametrische Bootstrap (siehe „Bootstrap-Konfidenzintervalle“), weil die Parameter aus denselben Daten geschätzt werden (Lilliefors-Problem).
 
 Fehlgeschlagene Fits stehen nach der Tabelle unter `Models that could not be fitted:`. Die Anzahl steht in `Candidates` (z. B. `14 (8 successful, 6 failed)`).
 

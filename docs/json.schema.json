@@ -159,7 +159,7 @@
     },
     "model": {
       "type": "object",
-      "required": ["name", "params", "aic", "delta_aic", "bic", "ks_statistic", "rmse"],
+      "required": ["name", "params", "aic", "delta_aic", "aicc", "bic", "ks_statistic", "ad_statistic", "cvm_statistic", "rmse"],
       "properties": {
         "name": { "type": "string" },
         "params": {
@@ -169,8 +169,11 @@
         "aic": { "type": "number" },
         "delta_aic": { "type": "number", "minimum": 0 },
         "akaike_weight": { "type": "number", "minimum": 0, "maximum": 1, "description": "Relative Akaike-Unterstuetzung innerhalb der verglichenen Modelle; die Gewichte summieren sich zu 1. Optional." },
+        "aicc": { "$ref": "#/$defs/nullableNumber", "description": "Bias-korrigiertes AIC (AIC + 2k(k+1)/(n-k-1)); null, wenn n <= k+1." },
         "bic": { "type": "number" },
         "ks_statistic": { "type": "number", "minimum": 0 },
+        "ad_statistic": { "$ref": "#/$defs/nullableNumber", "description": "Anderson-Darling-Statistik A^2; null, wenn nicht endlich berechenbar." },
+        "cvm_statistic": { "$ref": "#/$defs/nullableNumber", "description": "Cramer-von-Mises-Statistik W^2; null, wenn nicht endlich berechenbar." },
         "rmse": { "type": "number", "minimum": 0 },
         "duration_ms": { "type": "number", "minimum": 0, "description": "Walltime des Fits in Millisekunden. Optional." },
         "bootstrap": {
@@ -267,7 +270,7 @@
         "metrics": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/metricCI" },
-          "description": "Schluessel: aic, bic, ks, rmse. Der ks-Eintrag traegt bei method=parametric zusaetzlich p_value (Bootstrap-p-Wert, H0: Modell passt)."
+          "description": "Schluessel: aic, aicc, bic, ks, ad, cvm, rmse. Die Schluessel ks, ad und cvm tragen bei method=parametric zusätzlich p_value (Bootstrap-p-Wert, H0: Modell passt)."
         },
         "risk_metrics": {
           "type": "object",
@@ -309,7 +312,7 @@
         "mean": { "type": "number" },
         "lo": { "type": "number" },
         "hi": { "type": "number" },
-        "p_value": { "type": "number", "minimum": 0, "maximum": 1, "description": "Bootstrap-p-Wert der Nullhypothese 'Modell passt'; nur beim metrics-Schluessel ks und method=parametric vorhanden." }
+        "p_value": { "type": "number", "minimum": 0, "maximum": 1, "description": "Bootstrap-p-Wert der Nullhypothese 'Modell passt'; nur bei den metrics-Schluesseln ks, ad, cvm und method=parametric vorhanden." }
       }
     }
   }

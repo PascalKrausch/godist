@@ -41,9 +41,12 @@ type Param struct {
 // Metrics enthält die Gütemaße eines Modells. Ungültige Werte sind null.
 type Metrics struct {
 	AIC          *float64 `json:"aic"`
+	AICc         *float64 `json:"aicc"`
 	AkaikeWeight *float64 `json:"akaike_weight"`
 	BIC          *float64 `json:"bic"`
 	KS           *float64 `json:"ks"`
+	AD           *float64 `json:"ad"`
+	CvM          *float64 `json:"cvm"`
 	RMSE         *float64 `json:"rmse"`
 	DurationMs   *float64 `json:"duration_ms"`
 }
@@ -477,8 +480,11 @@ func newMetrics(m distribution.FitMetrics) Metrics {
 	}
 	return Metrics{
 		AIC:        finiteOrNil(m.AIC),
+		AICc:       finiteOrNil(m.AICc),
 		BIC:        finiteOrNil(m.BIC),
 		KS:         finiteOrNil(m.KSStatistic),
+		AD:         finiteOrNil(m.ADStatistic),
+		CvM:        finiteOrNil(m.CVMStatistic),
 		RMSE:       finiteOrNil(m.RMSE),
 		DurationMs: durationMs,
 	}
