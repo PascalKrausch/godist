@@ -19,10 +19,49 @@ const MAX_BINS = 500;
 // Obergrenze des KDE-Glättungsfaktors, identisch mit plotserver.maxKDEFactor im Backend.
 const MAX_KDE_FACTOR = 20;
 
-// uPlot zeichnet ohne explizite Farbe nichts sichtbar, daher gibt es eine feste Palette.
-const PALETTE = ["#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b", "#e377c2"];
+// uPlot zeichnet ohne explizite Farbe nichts sichtbar, daher gibt es Paletten pro Theme.
+const THEME_STORAGE_KEY = "godist-theme";
 
-// Zustand des Dashboards: Diagramme werden einmal erzeugt und danach nur mit neuen Daten aktualisiert.
+const THEMES = {
+  light: {
+    axis: "#52606d",
+    grid: "rgba(23, 32, 42, 0.08)",
+    text: "#17202a",
+    surface: "#ffffff",
+    muted: "#667085",
+    cloud: "rgba(23, 32, 42, 0.12)",
+    histogram: "#4682b4",
+    histogramFill: "rgba(70, 130, 180, 0.28)",
+    kde: "#7f7f7f",
+    critical: "#d62728",
+    series: ["#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b", "#e377c2"],
+    cf: [
+      "#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#008080", "#9a6324", "#f032e6",
+      "#808000", "#000075", "#800000", "#469990", "#a9a9a9", "#b8860b", "#2f4f4f",
+      "#ff69b4", "#7fdbff", "#5c3c92", "#c0c000",
+    ],
+  },
+  dark: {
+    axis: "#a7b0bc",
+    grid: "rgba(230, 233, 238, 0.08)",
+    text: "#e6e9ee",
+    surface: "#1c222a",
+    muted: "#9aa4b0",
+    cloud: "rgba(230, 233, 238, 0.14)",
+    histogram: "#7fb3d5",
+    histogramFill: "rgba(127, 179, 213, 0.2)",
+    kde: "#9aa4b0",
+    critical: "#ff6b6b",
+    series: ["#ff6b6b", "#6fb3e0", "#5cc98a", "#c39bd3", "#f4a259", "#c89b8a", "#f0a6c0"],
+    cf: [
+      "#ff6b7a", "#6fd18b", "#7ea6ff", "#ffab5e", "#c77dff", "#4fd1c5", "#d2a06a", "#ff8ae6",
+      "#b5c44a", "#6f7fd8", "#d96a6a", "#6fd0b8", "#b8c0c8", "#e5b94f", "#7fa8a8",
+      "#ff9ecf", "#a5e8ff", "#a98ae0", "#d6d65a",
+    ],
+  },
+};
+
+// Zustand des Dashboards: Diagramme werden bei einem Designwechsel neu aufgebaut und sonst nur mit neuen Daten aktualisiert.
 const state = {
   pdf: null,
   cdf: null,
@@ -37,7 +76,36 @@ const state = {
   zeroRows: [],
   bins: null,
   kde: null,
+  payload: null,
+  resizeObservers: new Set(),
 };
+
+function themePreference() {
+  try {
+    const preference = localStorage.getItem(THEME_STORAGE_KEY);
+    return preference === "light" || preference === "dark" || preference === "system" ? preference : "system";
+  } catch {
+    return "system";
+  }
+}
+
+function resolvedThemeMode(preference) {
+  if (preference !== "system") return preference;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function currentTheme() {
+  return THEMES[document.documentElement.dataset.theme === "dark" ? "dark" : "light"];
+}
+
+function applyThemePreference(preference) {
+  document.documentElement.dataset.theme = resolvedThemeMode(preference);
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, preference);
+  } catch {
+  }
+  rebuildCharts();
+}
 
 function seriesOptions(curve, color) {
   const opts = {
@@ -63,10 +131,30 @@ function seriesOptions(curve, color) {
   return opts;
 }
 
+function axisOptions(label, theme) {
+  return {
+    label,
+    stroke: theme.axis,
+    font: "12px system-ui, sans-serif",
+    grid: {
+      show: true,
+      stroke: theme.grid,
+      width: 1,
+    },
+    ticks: {
+      show: true,
+      stroke: theme.axis,
+      width: 1,
+      size: 4,
+    },
+  };
+}
+
 function makeChart(element, x, curves, yLabel, logY = false) {
   const data = [x, ...curves.map(curve => curve.y)];
+  const theme = currentTheme();
 
-  const series = [{}, ...curves.map((curve, i) => seriesOptions(curve, curve.color || PALETTE[i % PALETTE.length]))];
+  const series = [{}, ...curves.map((curve, i) => seriesOptions(curve, curve.color || theme.series[i % theme.series.length]))];
 
   const opts = {
     width: element.clientWidth || 800,
@@ -77,8 +165,8 @@ function makeChart(element, x, curves, yLabel, logY = false) {
       ...(logY ? { y: { distr: 3, log: 10 } } : {}),
     },
     axes: [
-      { label: "x" },
-      { label: yLabel },
+      axisOptions("x", theme),
+      axisOptions(yLabel, theme),
     ],
     series,
     legend: {
@@ -95,37 +183,40 @@ function makeChart(element, x, curves, yLabel, logY = false) {
   const chart = new uPlot(opts, data, element);
 
   // Breite an den Container anpassen, auch wenn sich das Layout später ändert.
-  new ResizeObserver(() => {
+  const observer = new ResizeObserver(() => {
     const width = element.clientWidth;
     if (width > 0 && width !== chart.width) {
       chart.setSize({ width, height: 320 });
     }
-  }).observe(element);
+  });
+  observer.observe(element);
+  state.resizeObservers.add(observer);
 
   return chart;
 }
 
 function pdfCurves(payload) {
   const critical = payload.kde.critical_density;
+  const theme = currentTheme();
   return [
     {
       name: "Histogramm",
       y: payload.histogram.grid_density,
-      color: "#4682b4",
+      color: theme.histogram,
       stepped: true,
-      fill: "rgba(70, 130, 180, 0.35)",
+      fill: theme.histogramFill,
     },
     {
       name: "KDE",
       // null-Dichte (z. B. konstante Daten) wird als Lücke gezeichnet.
       y: payload.kde.density || new Array(payload.grid.length).fill(null),
-      color: "#7f7f7f",
+      color: theme.kde,
       dash: [6, 4],
     },
     ...(critical ? [{
       name: "KDE (kritische Bandbreite)",
       y: critical,
-      color: "#d62728",
+      color: theme.critical,
       dash: [3, 3],
     }] : []),
     ...payload.models.map(model => ({ name: model.name, y: model.pdf })),
@@ -134,7 +225,7 @@ function pdfCurves(payload) {
 
 function cdfCurves(payload) {
   return [
-    { name: "Empirische CDF", y: payload.ecdf, stepped: true, color: "#000000" },
+    { name: "Empirische CDF", y: payload.ecdf, stepped: true, color: currentTheme().text },
     ...payload.models.map(model => ({ name: model.name, y: model.cdf })),
   ];
 }
@@ -150,7 +241,7 @@ function renderPDF(payload) {
 
 function survivalCurves(payload) {
   return [
-    { name: "Empirische Survival", y: payload.empirical_survival, stepped: true, color: "#000000" },
+    { name: "Empirische Survival", y: payload.empirical_survival, stepped: true, color: currentTheme().text },
     ...payload.models.map(model => ({ name: model.name, y: model.survival })),
   ];
 }
@@ -184,6 +275,7 @@ function bestModel(payload) {
 
 function renderQQ(payload) {
   const container = document.querySelector("#qq-charts");
+  const theme = currentTheme();
 
   if (state.qq.length === 0) {
     // Das Modell mit der kleinsten AIC ist standardmäßig aufgeklappt.
@@ -210,8 +302,8 @@ function renderQQ(payload) {
 
     // Die Referenzlinie y = x zeigt die perfekte Übereinstimmung.
     const curves = [
-      { name: "Empirische Quantile", y: model.qq.y, markers: true },
-      { name: "y = x", y: model.qq.x, dash: [6, 4], color: "#555555" },
+      { name: "Empirische Quantile", y: model.qq.y, markers: true, color: theme.text },
+      { name: "y = x", y: model.qq.x, dash: [6, 4], color: theme.muted },
     ];
     if (entry.chart) {
       entry.chart.setData([model.qq.x, ...curves.map(curve => curve.y)]);
@@ -223,16 +315,9 @@ function renderQQ(payload) {
 
 // Cullen-Frey: Familien mit Parent (z. B. Exponential auf Gamma) liegen auf der Kurve ihres Parents
 // und werden daher nicht zusätzlich gezeichnet. Die Familienkurven hängen nicht von Klassen oder KDE ab,
-// daher wird das Diagramm nur einmal erzeugt.
+// daher wird das Diagramm nur einmal pro Datenstand erzeugt.
 const CF_REGION_ALPHA = 0.12;
 const CF_DIM_ALPHA = 0.2;
-
-// Eigene Palette mit 19 Farben, eine je Form (Familien inklusive Spezialfälle), damit keine Farbe doppelt belegt ist.
-const CF_PALETTE = [
-  "#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4", "#008080", "#9a6324", "#f032e6",
-  "#808000", "#000075", "#800000", "#469990", "#a9a9a9", "#b8860b", "#2f4f4f",
-  "#ff69b4", "#7fdbff", "#5c3c92", "#c0c000",
-];
 
 // CF_VIEW ist der Standardausschnitt. Er wird nur erweitert, wenn der empirische Punkt oder die
 // Bootstrap-Wolke darüber liegen. Familienkurven außerhalb des Ausschnitts werden abgeschnitten,
@@ -260,6 +345,7 @@ function cfBounds(empirical) {
 // weil die Formen verschiedene X-Werte haben und uPlot nur ein gemeinsames X-Array unterstützt.
 function drawCullenFreyLayer(u, shapes, colors, empirical) {
   const ctx = u.ctx;
+  const theme = currentTheme();
   const pr = window.devicePixelRatio || 1;
   const px = v => u.valToPos(v, "x", true);
   const py = v => u.valToPos(v, "y", true);
@@ -307,14 +393,14 @@ function drawCullenFreyLayer(u, shapes, colors, empirical) {
   ctx.globalAlpha = 1;
   if (empirical) {
     ctx.setLineDash([]);
-    ctx.fillStyle = "rgba(0, 0, 0, 0.15)";
+    ctx.fillStyle = theme.cloud;
     const { x, y } = empirical.cloud;
     for (let i = 0; i < x.length; i++) {
       ctx.fillRect(px(x[i]) - pr, py(y[i]) - pr, 2 * pr, 2 * pr);
     }
     ctx.beginPath();
-    ctx.fillStyle = "#000000";
-    ctx.strokeStyle = "#ffffff";
+    ctx.fillStyle = theme.text;
+    ctx.strokeStyle = theme.surface;
     ctx.lineWidth = 2 * pr;
     ctx.arc(px(empirical.skew_sq), py(empirical.kurtosis), 6 * pr, 0, 2 * Math.PI);
     ctx.fill();
@@ -354,13 +440,14 @@ function cfNearest(shapes, empirical, count) {
 
 function renderCullenFreyLegend(drawn, colors, nested, empirical, nearest) {
   const legend = document.querySelector("#cf-legend");
+  legend.classList.toggle("has-focus", state.cfFocus !== null);
   legend.replaceChildren(...drawn.map(shape => {
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
     button.dataset.family = shape.family;
     if (shape.parent) button.title = `Spezialfall von ${shape.parent}`;
-    button.setAttribute("aria-pressed", "false");
+    button.setAttribute("aria-pressed", String(shape.family === state.cfFocus));
     button.addEventListener("click", () => setCFFocus(shape.family));
     const swatch = document.createElement("span");
     swatch.className = "swatch";
@@ -389,7 +476,8 @@ function renderCullenFrey(payload) {
   const cf = payload.cullen_frey;
   const drawn = cf.shapes;
   const nested = cf.shapes.filter(shape => shape.parent);
-  const colors = new Map(drawn.map((shape, i) => [shape.family, CF_PALETTE[i % CF_PALETTE.length]]));
+  const theme = currentTheme();
+  const colors = new Map(drawn.map((shape, i) => [shape.family, theme.cf[i % theme.cf.length]]));
   const bounds = cfBounds(cf.empirical);
   const element = document.querySelector("#cf-chart");
 
@@ -401,8 +489,8 @@ function renderCullenFrey(payload) {
       y: { time: false, range: [bounds.yMin, bounds.yMax] },
     },
     axes: [
-      { label: "Schiefe²" },
-      { label: "Kurtosis (Pearson, Normal = 3)" },
+      axisOptions("Schiefe²", theme),
+      axisOptions("Kurtosis (Pearson, Normal = 3)", theme),
     ],
     series: [{}, { show: false }],
     legend: { show: false },
@@ -414,12 +502,49 @@ function renderCullenFrey(payload) {
   state.cf = new uPlot(opts, [[0, 1], [0, 1]], element);
   renderCullenFreyLegend(drawn, colors, nested, cf.empirical, cfNearest(cf.shapes, cf.empirical, 3));
 
-  new ResizeObserver(() => {
+  const observer = new ResizeObserver(() => {
     const width = element.clientWidth;
     if (width > 0 && width !== state.cf.width) {
       state.cf.setSize({ width, height: 320 });
     }
-  }).observe(element);
+  });
+  observer.observe(element);
+  state.resizeObservers.add(observer);
+}
+
+function rebuildCharts() {
+  const payload = state.payload;
+  if (!payload || !payload.grid) return;
+
+  const openQQ = new Map(state.qq.map(entry => [entry.name, entry.section.open]));
+
+  for (const chart of [state.pdf, state.cdf, state.survival, state.cf]) {
+    chart?.destroy();
+  }
+  for (const entry of state.qq) {
+    entry.chart?.destroy();
+  }
+  for (const observer of state.resizeObservers) {
+    observer.disconnect();
+  }
+  state.resizeObservers.clear();
+
+  state.pdf = null;
+  state.cdf = null;
+  state.survival = null;
+  state.cf = null;
+  state.qq = [];
+  document.querySelector("#qq-charts").replaceChildren();
+
+  renderPDF(payload);
+  renderCDF(payload);
+  renderSurvival(payload);
+  renderQQ(payload);
+  renderCullenFrey(payload);
+
+  for (const entry of state.qq) {
+    if (openQQ.has(entry.name)) entry.section.open = openQQ.get(entry.name);
+  }
 }
 
 // setModelVisible blendet ein Modell in allen Diagrammen ein oder aus, ohne die Diagramme neu zu erzeugen.
@@ -635,6 +760,7 @@ async function update(bins, kde) {
   const payload = await loadPayload(bins, kde);
   if (request !== latestRequest) return;
 
+  state.payload = payload;
   state.bins = bins;
   state.kde = kde;
 
@@ -667,6 +793,22 @@ function reportError(error) {
 async function main() {
   const binsInput = document.querySelector("#bins-input");
   const kdeInput = document.querySelector("#kde-input");
+  const themeSelect = document.querySelector("#theme-select");
+
+  themeSelect.value = themePreference();
+  themeSelect.addEventListener("change", () => applyThemePreference(themeSelect.value));
+
+  const colorScheme = window.matchMedia("(prefers-color-scheme: dark)");
+  const syncSystemTheme = () => {
+    if (themePreference() !== "system") return;
+    document.documentElement.dataset.theme = resolvedThemeMode("system");
+    rebuildCharts();
+  };
+  if (colorScheme.addEventListener) {
+    colorScheme.addEventListener("change", syncSystemTheme);
+  } else {
+    colorScheme.addListener(syncSystemTheme);
+  }
 
   binsInput.addEventListener("change", () => {
     const bins = Number(binsInput.value);

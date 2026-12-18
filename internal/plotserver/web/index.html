@@ -1,9 +1,22 @@
 <!doctype html>
-<html lang="de">
+<html lang="de" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>godist · Fit Explorer</title>
+  <script>
+    (() => {
+      let preference = null;
+      try {
+        preference = localStorage.getItem("godist-theme");
+      } catch {
+      }
+      const mode = preference === "light" || preference === "dark"
+        ? preference
+        : window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      document.documentElement.dataset.theme = mode;
+    })();
+  </script>
   <link rel="stylesheet" href="/uPlot.min.css">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/uPlot.iife.min.js"></script>
@@ -15,7 +28,17 @@
       <h1>godist</h1>
       <p>Distribution Fit Explorer</p>
     </div>
-    <span id="sample-size">Daten werden geladen …</span>
+    <div class="header-actions">
+      <span id="sample-size">Daten werden geladen …</span>
+      <label class="theme-control">
+        Darstellung
+        <select id="theme-select">
+          <option value="system">System</option>
+          <option value="light">Hell</option>
+          <option value="dark">Dunkel</option>
+        </select>
+      </label>
+    </div>
   </header>
 
   <main>

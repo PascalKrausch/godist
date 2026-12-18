@@ -143,7 +143,8 @@ func TestDashboardAssetsAreServed(t *testing.T) {
 	handler := newTestHandler(t)
 
 	index := get(handler, http.MethodGet, "/", testAddr)
-	if index.Code != http.StatusOK || !strings.Contains(index.Body.String(), `id="pdf-chart"`) {
+	indexBody := index.Body.String()
+	if index.Code != http.StatusOK || !strings.Contains(indexBody, `id="pdf-chart"`) || !strings.Contains(indexBody, `id="theme-select"`) {
 		t.Errorf("index: status = %d, want 200 with dashboard markup", index.Code)
 	}
 	for _, path := range []string{"/app.js", "/style.css", "/uPlot.iife.min.js", "/uPlot.min.css"} {
